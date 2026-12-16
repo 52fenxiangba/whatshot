@@ -1,0 +1,8 @@
+*
+!web/
+!whats_hot_api/
+!pyproject.toml
+!README.md
+!LICENSE
+**/__pycache__
+**/*.pyc

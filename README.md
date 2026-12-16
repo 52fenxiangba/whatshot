@@ -1,3 +1,9 @@
+# 什么火了 · 独立部署版 v0.1.0
+
+[宝塔部署、后台与恢复说明](宝塔部署.md) · [下载版本](https://github.com/52fenxiangba/whatshot/releases/tag/v0.1.0)
+
+本分支新增网页及后台。运行时实际注册 409 个来源路由和 2151 个子榜。以下为上游原始项目介绍。
+
 <div align="center">
 
 # 🔥 WhatsHot · 什么火了
@@ -236,3 +242,4 @@ uv run whatshot daemon --config ./config.toml
 ## License
 
 [MIT](LICENSE) · 第三方代码授权声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+

@@ -1,0 +1,357 @@
+import zlib
+import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit, quote
+from xml.sax.saxutils import escape
+
+import httpx
+from fastapi import FastAPI, Request, HTTPException, Depends
+from fastapi.responses import HTMLResponse, Response, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.security import HTTPBasic
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from feedgen.feed import FeedGenerator
+from whats_hot_api.registry import discover_and_register_routes, fetch_service
+from whats_hot_api.fetch import FetchRequest, CachePolicy
+from whats_hot_api.utils.feed import parse_feed
+from whats_hot_api.utils.http_client import close_client
+from whats_hot_api.utils.cache import cache
+from whats_hot_api.config import config
+from whats_hot_api.utils.logger import logger
+
+logger.remove()  # Core logs may contain authenticated proxy URLs
+discover_and_register_routes()
+root = Path(__file__).parent
+templates = Environment(loader=FileSystemLoader(root/'templates'), autoescape=select_autoescape())
+base = os.getenv('SITE_URL','http://127.0.0.1:8790').rstrip('/')
+Path('data').mkdir(exist_ok=True)
+db = sqlite3.connect(os.getenv('WEB_DB','data/web.sqlite'))
+db.row_factory = sqlite3.Row
+db.executescript("""
+pragma journal_mode=WAL;
+create table if not exists sources(id text primary key,name text,section text,cat text,pos int,enabled int,url text,attempt int default 0,error text default '');
+create table if not exists history(id text,ts int,items text,primary key(id,ts));
+create index if not exists recent on history(ts);
+create table if not exists settings(k text primary key,v text);
+""")
+nav = {'':'首页','events':'热点','boards':'热榜','flash':'快讯','social':'社媒','gold':'金价'}
+social = ['wechat','telegram','substack-newsletters','personal-blogs','jike']
+priority = 'weibo zhihu baidu douyin bilibili toutiao kuaishou github openai-news cls eastmoney china-gold'.split()+social
+groups = {'科技':'github|v2ex|hacker|tech|openai|anthropic|it-home|ithome|juejin|36kr|hugging|arxiv','游戏':'steam|game|nga|mihoyo','娱乐':'bili|music|douban|movie|iqiyi|maoyan','财经':'stock|finance|xueqiu|eastmoney|jin10','生活':'smzdm|weather|food|travel','社区':'reddit|tieba|hupu|coolapk'}
+routes = {}
+for s in fetch_service.list_sources():
+    section = 'social' if s.name in social else {'hotlist':'boards','newsflash':'flash','gold':'gold'}[s.category]
+    cat = next((k for k,v in groups.items() if re.search(v,s.name)), '综合') if section=='boards' else s.title
+    choices = ((s.params or {}).get('type') or {}).get('type',{})
+    for i,t in enumerate(s.types):
+        key = s.name if not i else s.name+'~'+str(t)
+        label = choices.get(t,t) if isinstance(choices,dict) else t
+        name = s.title+(' · '+str(label) if len(s.types)>1 else '')
+        routes[key]=(s.name,t)
+        pos = (priority.index(s.name) if s.name in priority else 100)+i*200
+        db.execute('insert or ignore into sources(id,name,section,cat,pos,enabled,url) values(?,?,?,?,?,1,"")',(key,name,section,cat,pos))
+db.commit()
+
+def unpack(value):
+    return json.loads(zlib.decompress(value) if isinstance(value,bytes) else value)
+
+def rows(sql,*params):
+    return [dict(r) for r in db.execute(sql,params)]
+
+def sources(all_rows=False):
+    return rows('select * from sources '+('' if all_rows else 'where enabled=1 ')+'order by pos,id')
+
+def settings():
+    return dict(db.execute('select k,v from settings'))
+
+config.ROUTE_PROXY = settings().get('proxy',config.ROUTE_PROXY)
+
+def safe(url):
+    try:
+        u=urlsplit(url or '')
+        return bool(u.scheme in ('http','https') and u.hostname and '\\' not in url and not u.username)
+    except ValueError:
+        return False
+
+async def rss_input(url):
+    u=urlsplit(url)
+    if not safe(url) or u.scheme!='https' or u.port not in (None,443):
+        raise ValueError('只允许 HTTPS')
+    host=u.hostname.encode('idna').decode()
+    addr=(await asyncio.get_running_loop().getaddrinfo(host,443,type=socket.SOCK_STREAM,family=socket.AF_INET))[0][4][0]
+    if not ipaddress.ip_address(addr).is_global or ipaddress.ip_address(addr).is_multicast:
+        raise ValueError('非公网地址')
+    async with httpx.AsyncClient(trust_env=False,timeout=8) as client:
+        async with client.stream('GET',httpx.URL(url).copy_with(host=addr),headers={'Host':host,'Accept-Encoding':'identity'},extensions={'sni_hostname':host}) as r:
+            r.raise_for_status()
+            data=bytearray()
+            async for part in r.aiter_raw():
+                data.extend(part)
+                if len(data)>2000000:
+                    raise ValueError('RSS 过大')
+    return [x.model_dump(mode='json') for x in parse_feed(data.decode('utf8'),limit=50)]
+
+locks=set()
+async def collect(s):
+    key=s['id']
+    if key in locks:
+        return
+    locks.add(key)
+    try:
+        async with asyncio.timeout(22):
+            if s['url']:
+                items=await rss_input(s['url'])
+            else:
+                result=await fetch_service.fetch(FetchRequest(*routes[key],limit=50,cache_policy=CachePolicy.REFRESH))
+                items=result.data.model_dump(mode='json')['data']
+        if not items:
+            raise ValueError('empty')
+        for x in items:
+            if not safe(x.get('url')):
+                x['url']=''
+            x['uid']=hashlib.sha256((key+'|'+str(x.get('url') or '')+'|'+x['title']).encode()).hexdigest()[:20]
+            x['text']=(x.get('desc') or x.get('content') or '')[:1200]
+        now=int(time.time())
+        with db:
+            db.execute('insert or replace into history values(?,?,?)',(key,now,zlib.compress(json.dumps(items,ensure_ascii=False).encode(),3)))
+            db.execute('update sources set attempt=?,error="" where id=?',(now,key))
+    except Exception as e:
+        with db:
+            db.execute('update sources set attempt=?,error=? where id=?',(int(time.time()),type(e).__name__,key))
+    finally:
+        locks.discard(key)
+
+async def scheduler():
+    cleanup=0
+    while True:
+        if time.time()>cleanup:
+            with db:
+                db.execute('delete from history where ts<?',int(time.time())-2592000)
+            cleanup=time.time()+3600
+        interval=int(settings().get('interval',1800))
+        due=rows('select * from sources where enabled=1 and attempt<? order by attempt,pos,id limit 4',int(time.time())-interval)
+        if due:
+            await asyncio.gather(*(collect(s) for s in due))
+        await asyncio.sleep(3 if due else 30)
+
+@asynccontextmanager
+async def lifespan(app):
+    task=asyncio.create_task(scheduler()) if os.getenv('COLLECT','1')=='1' else None
+    yield
+    if task:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+    await close_client()
+    await cache.close()
+
+public_cache={}
+app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app.mount('/static',StaticFiles(directory=root/'static'))
+def stamp(t,fmt='%m-%d %H:%M'):
+    return datetime.fromtimestamp(t).strftime(fmt) if t else '等待采集'
+templates.globals.update(stamp=stamp,nav=nav,base=base)
+
+def render(req,title,section='',**ctx):
+    body=templates.get_template('page.html').render(title=title,section=section,path=req.url.path+("?" + req.url.query if req.url.query and not req.url.query.startswith("ts=") else ""),**ctx)
+    return HTMLResponse(body,headers={'X-Frame-Options':'DENY','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'"})
+
+def snapshot(s,ts=0):
+    r=db.execute('select ts,items from history where id=? and ts<=? order by ts desc limit 1',(s['id'],ts or 9999999999)).fetchone()
+    return dict(s,ts=r[0] if r else 0,entries=unpack(r[1]) if r else [])
+
+def find(key):
+    result=rows('select * from sources where id=? and enabled=1',key)
+    if not result:
+        raise HTTPException(404)
+    return result[0]
+
+@app.get('/board/{key}')
+@app.get('/item/{key}/{uid}')
+async def board(request:Request,key:str,uid:str='',ts:int=0):
+    s=find(key)
+    if not uid and not s['attempt'] and os.getenv('COLLECT','1')=='1' and len(locks)<8:
+        await collect(s)
+    b=snapshot(s,ts)
+    dates=rows('select ts from history where id=? order by ts desc limit 1500',key)
+    item=None
+    points=[]
+    if uid:
+        for r in db.execute('select ts,items from history where id=? order by ts desc limit 1500',(key,)):
+            for rank,x in enumerate(unpack(r[1]),1):
+                if x['uid']==uid:
+                    item=item or x
+                    points.append((r[0],x.get('sellPrice') or x.get('hot') or rank,rank))
+                    break
+        if not item:
+            raise HTTPException(404)
+    return render(request,item['title'] if item else s['name'],s['section'],board=b,dates=dates,item=item,points=points[::-1],cfg=settings())
+
+@app.get('/api/{key}')
+@app.get('/rss/{key}')
+async def export(request:Request,key:str):
+    b=snapshot(find(key))
+    if request.url.path.startswith('/api/'):
+        return {'name':b['name'],'time':b['ts'],'data':b['entries']}
+    f=FeedGenerator()
+    f.title(b['name'])
+    f.description(b['name'])
+    f.link(href=base+'/board/'+key)
+    for x in reversed(b['entries']):
+        e=f.add_entry()
+        e.title(x['title'])
+        e.link(href=x['url'] or base+'/item/'+key+'/'+x['uid'])
+        e.guid(x['uid'],permalink=False)
+    return Response(f.rss_str(),media_type='application/rss+xml')
+
+@app.get('/sitemap.xml')
+async def sitemap():
+    paths=['/'+n for n in nav]+['/board/'+s['id'] for s in sources()]
+    for r in db.execute('select h.* from history h join sources s on h.id=s.id where enabled=1 and h.ts=(select max(ts) from history where id=h.id) order by pos limit 700'):
+        paths.extend('/item/'+r['id']+'/'+x['uid'] for x in unpack(r['items']))
+    return Response('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+''.join('<url><loc>'+escape(base+quote(p))+'</loc></url>' for p in paths)+'</urlset>',media_type='application/xml')
+
+@app.get('/robots.txt')
+async def robots():
+    return Response('User-agent: *\nDisallow: /admin\nSitemap: '+base+'/sitemap.xml',media_type='text/plain')
+
+csrf=secrets.token_urlsafe(32)
+def auth(user=Depends(HTTPBasic())):
+    pw=os.getenv('ADMIN_PASSWORD','')
+    if not pw or user.username!='admin' or not hmac.compare_digest(user.password.encode(),pw.encode()):
+        raise HTTPException(401,headers={'WWW-Authenticate':'Basic'})
+
+@app.api_route('/admin',methods=['GET','POST'],dependencies=[Depends(auth)])
+async def admin(request:Request):
+    if request.method=='GET':
+        return render(request,'站点管理','admin',cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
+    f=await request.form()
+    if f.get('csrf')!=csrf:
+        raise HTTPException(403)
+    try:
+        if f.get('action')=='settings':
+            proxy=json.loads(f['proxy'])
+            if not isinstance(proxy,dict) or any(not k or not isinstance(v,str) or urlsplit(v).scheme not in ('http','https','socks5') or not urlsplit(v).hostname for k,v in proxy.items()):
+                raise ValueError
+            if not 300<=int(f['interval'])<=86400 or (f['link'] and not safe(f['link'])):
+                raise ValueError
+            with db:
+                db.executemany('insert or replace into settings values(?,?)',[(k,f[k]) for k in ['proxy','interval','ad','link']])
+            config.ROUTE_PROXY=f['proxy']
+        else:
+            key=f.get('id','')
+            if f.get('action')=='refresh':
+                await collect(find(key))
+            else:
+                if not f['name'].strip() or f['section'] not in ['boards','flash','social','gold'] or not f['cat'].strip():
+                    raise ValueError
+                vals=(f['name'],f['section'],f['cat'],int(f['pos']),int('enabled' in f))
+                if not key:
+                    if not safe(f['url']) or not f['url'].startswith('https://'):
+                        raise ValueError
+                    with db:
+                        db.execute('insert into sources(id,name,section,cat,pos,enabled,url) values(?,?,?,?,?,?,?)',('rss-'+secrets.token_hex(6),*vals,f['url']))
+                else:
+                    with db:
+                        db.execute('update sources set name=?,section=?,cat=?,pos=?,enabled=? where id=?',(*vals,key))
+    except (ValueError,KeyError,TypeError,OverflowError):
+        raise HTTPException(400,'请检查栏目、名称、地址、代理或时间间隔')
+    public_cache.clear()
+    return RedirectResponse('/admin?edit='+quote(f.get('id','')),303)
+
+def events(catalog,ai):
+    buckets={}
+    for s in catalog:
+        if s['section'] not in ('boards','flash','social') or s['pos']>=200:
+            continue
+        b=snapshot(s)
+        for rank,x in enumerate(b['entries'][:10],1):
+            title=re.sub(r'\W','',x['title']).lower()
+            if not title or (ai and not re.search('人工智能|模型|openai|gpt|claude|gemini|deepseek|大语言|ai智能|anthropic|千问',title)):
+                continue
+            grams={title[i:i+2] for i in range(len(title)-1)} or {title}
+            match=next((a for a in index_candidates(grams,buckets) if len(grams&a['grams'])>.55*len(grams|a['grams'])),None)
+            if match is None:
+                match=dict(x,grams=grams,score=0,refs={},ts=b['ts'])
+                for g in grams:
+                    buckets.setdefault(g,[]).append(match)
+            if s['id'] not in match['refs']:
+                match['refs'][s['id']]=(s['name'],x['uid'])
+                match['score']+=11-rank
+    unique={id(v):v for group in buckets.values() for v in group}
+    return sorted(unique.values(),key=lambda a:(a['score'],a['ts']),reverse=True)[:30]
+
+def index_candidates(grams,buckets):
+    seen=set()
+    for g in sorted(grams):
+        for a in buckets.get(g,()):
+            if id(a) not in seen:
+                seen.add(id(a))
+                yield a
+
+@app.get('/')
+@app.get('/{section}')
+async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:int=0,days:int=7):
+    section={'news':'boards','newsflash':'flash'}.get(section,section)
+    if section not in nav and section not in ('search','saved','ai-timeline','developers'):
+        raise HTTPException(404)
+    cache_key=request.url.path
+    cacheable=not request.url.query and section in ('','events','gold','ai-timeline')
+    if cacheable and cache_key in public_cache and public_cache[cache_key][0]>time.monotonic():
+        return public_cache[cache_key][1]
+    catalog=sources()
+    stats=[(len({s['id'].split('~')[0] for s in catalog}),'个来源'),(len(catalog),'个榜单'),(len({s['id'].split('~')[0] for s in catalog if s['section']=='flash'}),'个快讯来源'),(sum(bool(s['attempt'] and not s['error']) for s in catalog),'个榜单采集成功')]
+    group=[s for s in catalog if s['section']==section]
+    cats=list(dict.fromkeys(s['cat'] for s in group))
+    if cat:
+        group=[s for s in group if s['cat']==cat]
+    if section=='search':
+        group=[s for s in catalog if q.lower() in (s['name']+' '+s['id']).lower()]
+    page=max(1,page)
+    cards=[snapshot(s) for s in group[(page-1)*8:page*8]]
+    if not section:
+        cards=[]
+        for s in catalog:
+            if s['section']=='boards' and s['attempt'] and not s['error']:
+                cards.append(snapshot(s))
+                if len(cards)==16:
+                    break
+    hot=events(catalog,ai) if section in ('events','') else []
+    releases=[]
+    if section in ('ai-timeline',''):
+        for r in db.execute("select history.* from history join sources using(id) where enabled=1 and pos<200 order by ts desc limit 120"):
+            for x in unpack(r['items']):
+                if re.search('模型|GPT|Claude|Gemini|DeepSeek|千问',x['title'],re.I) and re.search('发布|上线|推出|开源',x['title']) and x['uid'] not in {a['uid'] for a in releases}:
+                    releases.append(dict(x,key=r['id'],ts=r['ts']))
+            if len(releases)>=100:
+                break
+    prices=[]
+    trend=[]
+    if section in ('gold',''):
+        daily={}
+        for src in (group if section else [s for s in catalog if s['section']=='gold']):
+            b=snapshot(src)
+            target=next((x for x in b['entries'] if x.get('sellPrice') and ('足金' in x['title'] or '黄金饰' in x['title'])),None)
+            if not target:
+                continue
+            prices.append(dict(target,brand=b['name'],key=b['id'],ts=b['ts']))
+            for r in db.execute("select max(ts),items from history where id=? and ts>? group by date(ts,'unixepoch','localtime')",(b['id'],int(time.time())-86400*(30 if days==30 else 7))):
+                for x in unpack(r[1]):
+                    if x['uid']==target['uid'] and x.get('sellPrice'):
+                        daily.setdefault(stamp(r[0],'%Y-%m-%d'),[]).append(x['sellPrice'])
+                        break
+        prices.sort(key=lambda x:x['sellPrice'])
+        trend=[(day,round(sum(vals)/len(vals),2)) for day,vals in sorted(daily.items())]
+    briefs=[]
+    if not section:
+        for s in catalog:
+            if s['section']=='flash' and s['attempt'] and not s['error']:
+                briefs.append(snapshot(s))
+                if len(briefs)>=4:
+                    break
+    response=render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,cards=cards,briefs=briefs,prices=prices,trend=trend,stats=stats,group=group,cats=cats,cat=cat,q=q,page=page,ai=ai,hot=hot,releases=releases,cfg=settings())
+    if cacheable:
+        public_cache[cache_key]=(time.monotonic()+12,response)
+    return response

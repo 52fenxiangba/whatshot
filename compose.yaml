@@ -1,0 +1,19 @@
+name: whatshot-web
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8790:8790"
+    environment:
+      SITE_URL: ${SITE_URL:?Set SITE_URL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
+    volumes:
+      - store:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8790/robots.txt',timeout=5)"]
+      interval: 20s
+      timeout: 8s
+      retries: 5
+volumes:
+  store:
