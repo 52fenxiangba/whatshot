@@ -1,4 +1,5 @@
-from web import content
+import sys
+from web import content, members
 import zlib, shutil, unicodedata
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
 from contextlib import asynccontextmanager, suppress
@@ -183,6 +184,7 @@ async def collect(s):
             x['text']=(x.get('desc') or x.get('content') or '')[:1200]
         now=int(time.time())
         with db:
+            members.scan(s,items)
             record(key,now,start,len(items))
             index_titles(key,now,items)
             db.execute('insert or replace into history values(?,?,?)',(key,now,zlib.compress(json.dumps(items,ensure_ascii=False).encode(),3)))
@@ -222,9 +224,13 @@ async def scheduler():
 @asynccontextmanager
 async def lifespan(app):
     sync_titles()
+    maintenance=asyncio.create_task(members.maintenance())
     ai_task=asyncio.create_task(ai_loop())
     task=asyncio.create_task(scheduler()) if os.getenv('COLLECT','1')=='1' else None
     yield
+    maintenance.cancel()
+    with suppress(asyncio.CancelledError):
+        await maintenance
     ai_task.cancel()
     with suppress(asyncio.CancelledError):
         await ai_task
@@ -311,6 +317,7 @@ async def board(request:Request,key:str,uid:str='',ts:int=0):
             for rank,x in enumerate(b['entries'],1):
                 old=ranks.get(x['uid'])
                 x['delta']=old-rank if old else None
+        members.remember(request,s)
         return render(request,s['name'],s['section'],board=b,days=days,older=older,
                       newer=newer,selected=stamp(b['ts'],'%Y-%m-%d'),cfg=settings())
 
@@ -325,6 +332,7 @@ async def board(request:Request,key:str,uid:str='',ts:int=0):
         raise HTTPException(404)
     note=db.execute('select body from insights where uid=?',(uid,)).fetchone()
     insight=note[0] if note and visible({'text':note[0]}) else ''
+    members.remember(request,s,item)
     return render(request,item['title'],s['section'],board=b,item=item,points=points[::-1],
                   best=min(p[2] for p in points),metric=metric,insight=insight,cfg=settings())
 
@@ -396,11 +404,14 @@ async def admin(request:Request):
             db.execute('pragma page_size').fetchone()[0]/2**20,1),
             retry=db.execute('select count(*) from retries join sources using(id) where enabled=1 and next_ts>0').fetchone()[0],
             auto=os.getenv('COLLECT','1')=='1')
-        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),counts=counts,cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
+        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),counts=counts,ops=members.dashboard(request.query_params.get('user','')[:24]),cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
     f=await request.form()
     if f.get('csrf')!=csrf:
         raise HTTPException(403)
     try:
+        if f.get('action')=='member':
+            members.toggle(int(f['mid']),f['enabled'])
+            return RedirectResponse('/admin#members',303)
         if f.get('action')=='content':
             limit=int(f['quota'])
             if not 0<=limit<=100 or len(f['blocked'])>4000 or len(terms(f['blocked']))>100:
@@ -584,6 +595,8 @@ async def ai_loop():
         except Exception as exc:
             status('ai_status','调用失败 · '+type(exc).__name__)
         await asyncio.sleep(300)
+
+members.install(sys.modules[__name__])
 
 @app.get('/{verification}.txt')
 async def verification_file(verification:str):

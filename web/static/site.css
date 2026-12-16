@@ -83,3 +83,20 @@ details.chronology{float:none;margin:8px 0}.chronology summary{color:var(--accen
 .insight{margin-top:24px;padding:18px;border-radius:16px;background:var(--bg)}
 .insight h2{margin-top:0}.insight p{color:var(--fg);white-space:pre-wrap}
 .wordcloud a{overflow-wrap:anywhere;max-width:100%}
+
+h3 .follow,.memberRow button,.account button:not(.primary):not([data-fav]),#merge{border-radius:22px;border:1px solid var(--line);padding:7px 13px;font-size:14px;color:var(--accent);white-space:nowrap}
+h3 .follow{margin-left:auto;flex-shrink:0}h3 .follow+button{margin-left:0}
+h3 .follow[aria-pressed=true]{background:var(--accent);color:white}
+.signin{margin:8vh auto;padding:36px;max-width:450px}
+.signin form label{flex-basis:100%}
+.account main{max-width:1100px}.account article{margin-top:14px;scroll-margin-top:78px}
+.accountHead,.chips,.metrics{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.accountHead{justify-content:space-between;padding:24px;border-radius:18px;background:var(--card)}
+.accountHead h1{margin:5px 0;overflow-wrap:anywhere}.accountHead>div{max-width:100%}
+.chips form{margin:0}.account .row small{flex-shrink:0}.account input{min-width:0}
+.account form input:not([type=hidden]){flex:1 1 130px}
+.metrics div{background:var(--bg);border-radius:12px;padding:14px;color:var(--mut)}
+.metrics strong{display:block;font-size:24px;color:var(--accent)}
+.memberRow{padding:10px;border-top:1px solid var(--line);margin:0}
+.memberRow button{margin-left:auto}
+@media(max-width:540px){.signin{padding:22px}.account .row small{font-size:11px}.memberRow{gap:6px}.account article{padding:14px}h3 .follow{padding:6px 9px;font-size:12px}}

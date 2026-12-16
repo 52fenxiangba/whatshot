@@ -1,0 +1,26 @@
+{% macro token(action) %}<input type="hidden" name="csrf" value="{{formtoken}}"><input type="hidden" name="action" value="{{action}}">{% endmacro %}
+{% if notice %}<p class="lead" role="status">{{notice}}</p>{% endif %}
+{% if not member %}
+<article class="signin"><small>我的热点</small><h1>登录或注册</h1>
+<p>同步收藏、关注榜单，接收关键词提醒。</p>
+<form method="post"><input type="hidden" name="csrf" value="{{formtoken}}">
+<label>用户名<input required name="name" minlength="3" maxlength="24" autocomplete="username" placeholder="3–24 个中英文、数字或下划线"></label>
+<label>密码<input required name="password" minlength="10" maxlength="128" type="password" autocomplete="current-password" placeholder="10–128 位"></label>
+<button class="primary" name="action" value="login">登录</button><button name="action" value="register">注册新账号</button></form>
+<small>登录后记住最近 100 条浏览记录，最长保留 30 天，可随时清空。</small></article>
+{% else %}
+<section class="accountHead"><div><small>个人中心</small><h1>{{member.name}}</h1></div><form method="post">{{token('logout')}}<button>退出登录</button></form></section>
+<div class="links"><a href="/saved">我的收藏</a><a href="#followed">关注榜单 · {{following|length}}</a><a href="#inbox">关键词提醒 · {{alerts|length}}</a><a href="#recent">浏览历史</a></div>
+<div class="grid"><article><h3>关键词订阅</h3><p>新采集的标题匹配时，在这里提醒你。最多 20 个关键词。</p>
+<form method="post">{{token('watch')}}<input required name="word" maxlength="32" placeholder="输入关键词"><button class="primary">订阅</button></form>
+<div class="chips">{% for r in watches %}<form method="post">{{token('remove')}}<button name="word" value="{{r.word}}" aria-label="取消订阅 {{r.word}}">{{r.word}} ×</button></form>{% endfor %}</div></article>
+<article><h3>邮箱通知</h3>
+{% if member.notify %}<p>已启用 · {{member.email}}</p><form method="post">{{token('unmail')}}<button>关闭通知并解绑</button></form>
+{% elif email_ready %}<p>验证后将向该邮箱发送关键词提醒。</p>
+<form method="post">{{token('code')}}<input required name="email" type="email" placeholder="邮箱地址"><button>发送验证码</button></form>
+<form method="post">{{token('verify')}}<input required name="code" autocomplete="one-time-code" placeholder="10 分钟内有效"><button>验证并启用</button></form>
+{% else %}<p>站点暂未配置发信服务，仍可使用站内提醒。</p>{% endif %}</article></div>
+<article id="inbox"><h3>最近提醒</h3>{% for r in alerts %}<a class="row" href="/item/{{r.id}}/{{r.uid}}">{{r.title}}<small>{{stamp(r.ts)}}</small></a>{% else %}<p>暂无匹配内容</p>{% endfor %}</article>
+<article id="recent"><h3>浏览历史</h3>{% for r in visits %}<a class="row" href="{{('/item/'+r.id+'/'+r.uid) if r.uid else '/board/'+r.id}}">{{r.title}}<small>{{stamp(r.ts)}}</small></a>{% else %}<p>暂无浏览记录</p>{% endfor %}{% if visits %}<form method="post">{{token('clear')}}<button>清空历史</button></form>{% endif %}</article>
+<h2 id="followed">关注榜单</h2><div class="links">{% for b in following %}<a href="/board/{{b.id}}">{{b.name}}</a>{% else %}<a href="/news">去热榜添加关注 →</a>{% endfor %}</div>
+{% endif %}

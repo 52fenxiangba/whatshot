@@ -26,19 +26,63 @@ function tick(){
  $("time").textContent=(innerWidth>960?now.toLocaleDateString("sv-SE")+"\n":"")+now.toTimeString().slice(0,8)
 }
 tick();setInterval(tick,1000)
-const saved=JSON.parse(localStorage.favorites||'{}')
-for(const el of document.querySelectorAll("[data-fav]")){
- const id=el.dataset.fav
- const update=()=>el.textContent=saved[id]?"★":"☆"
- update()
- el.onclick=()=>{if(saved[id])delete saved[id];else saved[id]=el.dataset.name;localStorage.favorites=JSON.stringify(saved);update()}
-}
-if($("#saved")){
- for(const [id,name] of Object.entries(saved)){
-  const a=document.createElement("a");a.href="/board/"+encodeURIComponent(id);a.textContent=name;$("#saved").append(a)
+async function shelves(){
+ const buttons=document.querySelectorAll("[data-fav],[data-follow]")
+ if(!buttons.length&&!$("#saved"))return
+ const response=await fetch("/account/state",{cache:"no-store"})
+ if(!response.ok)throw Error("无法读取收藏")
+ const state=await response.json()
+ let local={}
+ try{local=JSON.parse(localStorage.favorites||"{}")||{}}catch{}
+ const saved=state.login?state.saved:local
+ async function change(action,id,add){
+  const result=await fetch("/account",{method:"POST",body:new URLSearchParams({action,id,add:add?"1":"0",csrf:state.csrf})})
+  if(!result.ok)throw Error("请检查登录状态或刷新后重试")
  }
- if(!$("#saved").children.length)$("#saved").textContent="点击榜单旁的 ☆ 即可收藏，收藏保存在当前浏览器。"
+ function drawButtons(){
+  for(const el of buttons){
+   const fav=el.hasAttribute("data-fav")
+   const id=fav?el.dataset.fav:el.dataset.follow
+   const list=fav?saved:state.follow
+   const active=Object.hasOwn(list,id)
+   el.textContent=fav?(active?"★":"☆"):(active?"已关注":"＋ 关注")
+   el.setAttribute("aria-pressed",String(active))
+   el.onclick=async()=>{
+    if(!state.login&&!fav){location.href="/account";return}
+    el.disabled=true
+    try{
+     if(state.login)await change(fav?"saved":"follow",id,!active)
+     if(active)delete list[id];else list[id]=el.dataset.name||id
+     if(!state.login)localStorage.favorites=JSON.stringify(saved)
+     if(!fav&&location.pathname==="/account")location.reload()
+     drawButtons()
+    }catch(e){alert(e.message)}finally{el.disabled=false}
+   }
+  }
+ }
+ drawButtons()
+ if($("#saved")){
+  for(const [id,name] of Object.entries(saved)){
+   const a=document.createElement("a");a.href="/board/"+encodeURIComponent(id);a.textContent=name;$("#saved").append(a)
+  }
+  if(!$("#saved").children.length)$("#saved").textContent=state.login?"暂无账号收藏，点击榜单旁的 ☆ 添加。":"游客收藏保存在本机，登录后可手动导入。"
+  const pending=Object.keys(local).filter(id=>!Object.hasOwn(saved,id))
+  if(state.login&&pending.length){
+   $("#merge").hidden=false
+   $("#merge").onclick=async e=>{
+    e.target.disabled=true
+    let failed=0
+    for(const id of pending)try{await change("saved",id,true)}catch{failed++}
+    if(failed)alert(failed+" 个榜单未能导入，本机收藏已保留")
+    location.reload()
+   }
+  }
+ }
 }
+window.addEventListener("pageshow",e=>{
+ if(e.persisted&&["/account","/saved"].includes(location.pathname))location.reload()
+})
+shelves().catch(e=>{if($("#saved"))$("#saved").textContent=e.message})
 for(const field of document.querySelectorAll("#day,#history"))field.onchange=e=>location.search="?ts="+e.target.value
 if($("#source")){
  const select=$("#source"),fields=$("#edit").elements
