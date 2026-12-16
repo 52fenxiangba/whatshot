@@ -46,3 +46,27 @@ nav aside{max-height:70vh;overflow:auto}
 .records a{padding:15px 2px;border-top:1px solid var(--line);justify-content:space-between}
 .records time{color:var(--mut);font-size:14px;letter-spacing:0}
 @media(max-width:600px){.archive{padding:12px;gap:10px}.archive strong,.archive small{width:100%}.summary{padding:12px;gap:16px 6px;display:grid;grid-template-columns:1fr 1fr}.summary strong{font-size:16px}.summary>div{min-width:0}.chartTools{gap:4px;margin-bottom:12px}.chartTools h2{width:100%;margin:6px 0}.chartTools select{padding:7px}.records a{gap:6px;font-size:13px}.records time{font-size:12px}}
+
+em{position:relative;vertical-align:middle}
+img.platform{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0}
+body em.loaded{background:transparent!important;color:transparent}
+em.loaded img{opacity:1}
+.brand img{width:29px;height:29px;object-fit:contain}
+.brand{min-width:0;max-width:23vw;overflow:hidden;white-space:nowrap}
+.foot{flex-wrap:wrap}
+.hero h1{white-space:normal;overflow-wrap:anywhere}
+.admin article{scroll-margin-top:76px}
+.adminTitle,.monitor,.logrow{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.adminTitle span,.monitor strong,.logrow span:nth-child(3){color:var(--accent)}
+.monitor{font-size:14px}
+#batch button{border:1px solid var(--line);border-radius:20px;padding:7px 16px;color:var(--accent)}
+#batch button:last-child,.logrow span.bad{color:#de4864}
+#batch button:disabled{opacity:.4}
+#design form h3,.moduleGrid{width:100%;margin:10px 0}
+.moduleGrid,.logrow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.moduleGrid label{display:flex;align-items:center;justify-content:space-between;background:var(--bg);border-radius:12px;padding:10px}
+.moduleGrid input{width:82px}
+.logrow{grid-template-columns:115px 1fr 145px 80px;padding:11px 0;border-top:1px solid var(--line)}
+.logrow small{margin:0}
+@media(max-width:960px){.brand{max-width:44vw}.adminTitle{margin:0 0 16px}.moduleGrid,.logrow{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:540px){.moduleGrid{grid-template-columns:1fr}.monitor{display:grid;grid-template-columns:1fr 1fr}.adminTitle h1{margin:10px 0}.adminTitle span{font-size:12px}.admin .links a{padding:6px 9px}#batch{gap:7px;font-size:13px}#batch button{padding:6px 9px}.brand img{width:23px}.open .brand{max-width:35vw}}

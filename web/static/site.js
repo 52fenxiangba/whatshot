@@ -51,6 +51,21 @@ if($("#source")){
  if(select.selectedIndex<0)select.selectedIndex=0
  choose();select.onchange=choose
  let state=""
+ function matches(){
+  return [...select.options].filter(o=>o.value&&!o.hidden).map(o=>o.value)
+ }
+ function count(){
+  const n=matches().length
+  $("#matches").textContent="匹配 "+n+" 个榜单"
+  for(const b of document.querySelectorAll("#batch button"))b.disabled=!n
+ }
+ count()
+ $("#batch").onsubmit=e=>{
+  const ids=matches()
+  if(!ids.length||!confirm("确认"+e.submitter.textContent+"当前匹配的 "+ids.length+" 个榜单？"))return e.preventDefault()
+  $("#batch input[name=ids]").value=JSON.stringify(ids)
+ }
+
  function filter(){
   const term=$("#filter").value.trim().toLowerCase()
   for(const o of select.options){
@@ -61,6 +76,7 @@ if($("#source")){
    }
    o.hidden=!o.text.toLowerCase().includes(term)||!!state&&state!==o.dataset.state
   }
+  count()
   select.selectedIndex=term||state?[...select.options].findIndex(o=>o.value&&!o.hidden):0
   if(select.selectedIndex<0)select.selectedIndex=0
   choose()
@@ -152,3 +168,9 @@ if(detail){
 draw();window.addEventListener("resize",draw)
 if($(".home .lead")&&!$(".home .tape a"))setTimeout(()=>location.reload(),15000)
 
+
+for(const img of document.querySelectorAll("img.platform")){
+ const show=()=>{if(img.naturalWidth)img.parentElement.classList.add("loaded")}
+ img.addEventListener("load",show)
+ if(img.complete)show()
+}

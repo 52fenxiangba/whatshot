@@ -69,6 +69,37 @@ async def check():
         assert item not in (await c.get('/search?q=标题')).text
         assert (await c.get('/sitemap/1.xml')).status_code==404
         assert s['id'] not in (await c.get('/sitemap/boards.xml')).text
+        look=dict(csrf=w.csrf,action='appearance',brand='测试站',seo='测试首页',
+                  top_link='javascript:bad',top_ad='广告测试',sort_events=99)
+        assert (await c.post('/admin',data=look)).status_code==400
+        look['top_link']='https://example.com/'
+        assert (await c.post('/admin',data=look)).status_code==303
+        home=(await c.get('/')).text
+        assert '<title>测试首页</title>' in home and '广告测试' in home and '测试站' in home
+        assert home.index('每个平台的此刻第一')<home.index('一件事为什么火')
+        batch=dict(csrf=w.csrf,action='batch',ids=json.dumps(['weibo','bogus']),enabled=0)
+        assert (await c.post('/admin',data=batch)).status_code==400
+        assert w.find('weibo')
+        batch['ids']=json.dumps(['weibo','zhihu'])
+        for value in (0,1):
+            batch['enabled']=value
+            assert (await c.post('/admin',data=batch)).status_code==303
+            assert (await c.get('/api/weibo')).status_code==(200 if value else 404)
+        with patch.object(w,'rss_input',new=AsyncMock(side_effect=TimeoutError())):
+            for delay in (60,180,0):
+                await w.collect(s)
+                retry=w.rows('select * from retries where id=?',s['id'])[0]
+                assert abs(retry['next_ts']-int(time.time())-delay)<=1 if delay else not retry['next_ts']
+        with patch.object(w,'rss_input',new=AsyncMock(return_value=[dict(title='恢复',url='https://example.com/')])):
+            await w.collect(s)
+        assert not w.rows('select * from retries where id=?',s['id'])
+        assert 'TimeoutError' in (await c.get('/admin')).text
+        def fixture(src):
+            title='今日重要科技产品正式发布第'+('２' if src['id']=='b' else '3' if src['id']=='c' else '2')+'代'
+            return dict(ts=1,entries=[dict(uid='a',title=title)])
+        with patch.object(w,'snapshot',fixture):
+            ranked=w.events([dict(id=k,name=k,section='boards',pos=1) for k in ['a','a~2','b','c']],False)
+            assert len(ranked)==2 and ranked[0]['score']==20 and len(ranked[0]['refs'])==3
         # Four slots, then refill around one slow request.
         started=[]
         async def fake_collect(src):

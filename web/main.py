@@ -1,4 +1,4 @@
-import zlib
+import zlib, shutil, unicodedata
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
@@ -40,14 +40,24 @@ create table if not exists headlines(
     id text, rank integer, ts integer, uid text, title text, folded text,
     primary key(id,rank)
 ) without rowid;
+create table if not exists attempts(seq integer primary key,id text,ts integer,duration integer,total integer,error text);
+create table if not exists retries(id text primary key,next_ts integer,tries integer);
 create table if not exists settings(k text primary key,v text);
 """)
 nav = {'':'首页','events':'热点','boards':'热榜','flash':'快讯','social':'社媒','gold':'金价'}
 social = ['wechat','telegram','substack-newsletters','personal-blogs','jike']
 priority = 'weibo zhihu baidu douyin bilibili toutiao kuaishou github openai-news cls eastmoney china-gold'.split()+social
 groups = {'科技':'github|v2ex|hacker|tech|openai|anthropic|it-home|ithome|juejin|36kr|hugging|arxiv','游戏':'steam|game|nga|mihoyo','娱乐':'bili|music|douban|movie|iqiyi|maoyan','财经':'stock|finance|xueqiu|eastmoney|jin10','生活':'smzdm|weather|food|travel','社区':'reddit|tieba|hupu|coolapk'}
+started=time.monotonic()
+modules={'events':'今日热点','first':'平台第一','top':'平台前三','flash':'快讯','ai':'AI 发布','gold':'金价','links':'常用工具','api':'开发者','more':'更多栏目'}
+def layout(cfg):
+    return sorted(modules,key=lambda k:int(cfg.get('sort_'+k,10*list(modules).index(k))))
+icons={}
 routes = {}
 for s in fetch_service.list_sources():
+    host=urlsplit(s.link or '').hostname
+    if host and '.' in host and re.fullmatch(r'[a-z0-9.-]+',host):
+        icons[s.name]='https://'+host+'/favicon.ico'
     section = 'social' if s.name in social else {'hotlist':'boards','newsflash':'flash','gold':'gold'}[s.category]
     cat = next((k for k,v in groups.items() if re.search(v,s.name)), '综合') if section=='boards' else s.title
     choices = ((s.params or {}).get('type') or {}).get('type',{})
@@ -59,6 +69,8 @@ for s in fetch_service.list_sources():
         pos = (priority.index(s.name) if s.name in priority else 100)+i*200
         db.execute('insert or ignore into sources(id,name,section,cat,pos,enabled,url) values(?,?,?,?,?,1,"")',(key,name,section,cat,pos))
 db.commit()
+icons.update({'baidu':'https://www.baidu.com/favicon.ico','weibo':'https://weibo.com/favicon.ico',
+              'eastmoney':'https://www.eastmoney.com/favicon.ico','wechat':'https://mp.weixin.qq.com/favicon.ico'})
 
 def unpack(value):
     return json.loads(zlib.decompress(value) if isinstance(value,bytes) else value)
@@ -116,12 +128,24 @@ def sync_titles():
             if r['latest']!=r['indexed_ts']:
                 index_titles(r['id'],r['latest'],snapshot(r)['entries'])
 
+def record(key,now,start,total,error=''):
+    db.execute('insert into attempts(id,ts,duration,total,error) values(?,?,?,?,?)',
+               (key,now,round((time.monotonic()-start)*1000),total,error))
+    if error:
+        prior=db.execute('select tries from retries where id=?',(key,)).fetchone()
+        tries=prior[0]+1 if prior else 1
+        retry=now+(60 if tries==1 else 180) if tries<=2 else 0
+        db.execute('insert or replace into retries values(?,?,?)',(key,retry,tries if retry else 0))
+    else:
+        db.execute('delete from retries where id=?',(key,))
+
 locks=set()
 async def collect(s):
     key=s['id']
     if key in locks:
         return
     locks.add(key)
+    start=time.monotonic()
     try:
         async with asyncio.timeout(22):
             if s['url']:
@@ -138,12 +162,15 @@ async def collect(s):
             x['text']=(x.get('desc') or x.get('content') or '')[:1200]
         now=int(time.time())
         with db:
+            record(key,now,start,len(items))
             index_titles(key,now,items)
             db.execute('insert or replace into history values(?,?,?)',(key,now,zlib.compress(json.dumps(items,ensure_ascii=False).encode(),3)))
             db.execute('update sources set attempt=?,error="" where id=?',(now,key))
     except Exception as e:
         with db:
-            db.execute('update sources set attempt=?,error=? where id=?',(int(time.time()),type(e).__name__,key))
+            now=int(time.time())
+            record(key,now,start,0,type(e).__name__)
+            db.execute('update sources set attempt=?,error=? where id=?',(now,type(e).__name__,key))
     finally:
         locks.discard(key)
 
@@ -155,12 +182,16 @@ async def scheduler():
             now=int(time.time())
             if now>=cleanup:
                 with db:
+                    db.execute('delete from attempts where seq<=(select max(seq)-5000 from attempts)')
                     db.execute('delete from headlines where ts<?',(now-2592000,))
                     db.execute('delete from history where ts<?',(now-2592000,))
                 cleanup=now+3600
             interval=int(settings().get('interval',1800))
             free=max(0,4-len(locks))
-            due=rows('select * from sources where enabled=1 and attempt<? order by attempt,pos,id limit 4',now-interval)
+            due=rows('''select s.* from sources s left join retries r using(id)
+                where enabled=1 and (attempt<? or r.next_ts between 1 and ?)
+                order by case when r.next_ts between 1 and ? then 0 else 1 end,attempt,pos,id limit 4''',
+                now-interval,now,now)
             pending=[s for s in due if s['id'] not in locks]
             for source in pending[:free]:
                 workers.create_task(collect(source))
@@ -184,11 +215,11 @@ app.add_middleware(GZipMiddleware,minimum_size=1200,compresslevel=4)
 app.mount('/static',StaticFiles(directory=root/'static'))
 def stamp(t,fmt='%m-%d %H:%M'):
     return datetime.fromtimestamp(t).strftime(fmt) if t else '等待采集'
-templates.globals.update(stamp=stamp,nav=nav,base=base)
+templates.globals.update(modules=modules,icons=icons,layout=layout,stamp=stamp,nav=nav,base=base)
 
 def render(req,title,section='',**ctx):
     body=templates.get_template('page.html').render(title=title,section=section,path=req.url.path+("?" + req.url.query if req.url.query and not req.url.query.startswith("ts=") else ""),**ctx)
-    return HTMLResponse(body,headers={'X-Frame-Options':'DENY','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'"})
+    return HTMLResponse(body,headers={'X-Frame-Options':'DENY','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'"})
 
 def snapshot(s,ts=0):
     r=db.execute('select ts,items from history where id=? and ts<=? order by ts desc limit 1',(s['id'],ts or 9999999999)).fetchone()
@@ -329,12 +360,43 @@ async def admin(request:Request):
             sum(enabled=1 and attempt=0) pending,
             sum(enabled=1 and error!='') failed,
             sum(enabled=1 and attempt>0 and error='') success from sources''')[0]
-        return render(request,'站点管理','admin',counts=counts,cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
+        logs=rows('select a.*,s.name from attempts a join sources s using(id) order by seq desc limit 50')
+        health=dict(minutes=int((time.monotonic()-started)/60),busy=len(locks),
+            free=round(shutil.disk_usage('data').free/2**30,1),size=round(db.execute('pragma page_count').fetchone()[0]*
+            db.execute('pragma page_size').fetchone()[0]/2**20,1),
+            retry=db.execute('select count(*) from retries join sources using(id) where enabled=1 and next_ts>0').fetchone()[0],
+            auto=os.getenv('COLLECT','1')=='1')
+        return render(request,'站点管理','admin',health=health,logs=logs,counts=counts,cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
     f=await request.form()
     if f.get('csrf')!=csrf:
         raise HTTPException(403)
     try:
-        if f.get('action')=='settings':
+        if f.get('action')=='batch':
+            ids=json.loads(f['ids'])
+            if not isinstance(ids,list) or not 1<=len(ids)<=5000 or f['enabled'] not in ('0','1'):
+                raise ValueError
+            with db:
+                for key in ids:
+                    if not isinstance(key,str) or db.execute('update sources set enabled=? where id=?',(int(f['enabled']),key)).rowcount!=1:
+                        raise ValueError
+        elif f.get('action')=='appearance':
+            fields={'brand':32,'logo':500,'icp':80,'seo':100,'keywords':250,'description':300,
+                    'top_ad':100,'top_link':500,'middle_ad':100,'middle_link':500}
+            values={k:f.get(k,'').strip() for k in fields}
+            if any(len(v)>fields[k] for k,v in values.items()):
+                raise ValueError
+            for k in ('logo','top_link','middle_link'):
+                if values[k] and (not safe(values[k]) or not values[k].startswith('https://')):
+                    raise ValueError
+            for i,k in enumerate(modules):
+                pos=int(f.get('sort_'+k,i*10))
+                if not 0<=pos<=999:
+                    raise ValueError
+                values['sort_'+k]=str(pos)
+            values['icons']='on' if 'icons' in f else 'off'
+            with db:
+                db.executemany('insert or replace into settings values(?,?)',values.items())
+        elif f.get('action')=='settings':
             proxy=json.loads(f['proxy'])
             if not isinstance(proxy,dict) or any(not k or not isinstance(v,str) or urlsplit(v).scheme not in ('http','https','socks5') or not urlsplit(v).hostname for k,v in proxy.items()):
                 raise ValueError
@@ -371,18 +433,32 @@ def events(catalog,ai):
             continue
         b=snapshot(s)
         for rank,x in enumerate(b['entries'][:10],1):
-            title=re.sub(r'\W','',x['title']).lower()
+            normalized=unicodedata.normalize('NFKC',x['title'][:200]).casefold()
+            title=re.sub(r'\W','',normalized)
             if not title or (ai and not re.search('人工智能|模型|openai|gpt|claude|gemini|deepseek|大语言|ai智能|anthropic|千问',title)):
                 continue
             grams={title[i:i+2] for i in range(len(title)-1)} or {title}
-            match=next((a for a in index_candidates(grams,buckets) if len(grams&a['grams'])>.55*len(grams|a['grams'])),None)
+            numbers=re.findall(r'\d+(?:[.]\d+)?',normalized)
+            match=None
+            best=.55
+            for candidate in index_candidates(grams,buckets):
+                if numbers and candidate['numbers'] and candidate['numbers']!=numbers:
+                    continue
+                score=len(grams&candidate['grams'])/len(grams|candidate['grams'])
+                if score>best:
+                    best,match=score,candidate
             if match is None:
-                match=dict(x,grams=grams,score=0,refs={},ts=b['ts'])
+                match=dict(x,grams=grams,numbers=numbers,platforms={},score=0,refs={},ts=b['ts'])
                 for g in grams:
                     buckets.setdefault(g,[]).append(match)
             if s['id'] not in match['refs']:
                 match['refs'][s['id']]=(s['name'],x['uid'])
-                match['score']+=11-rank
+                platform=s['id'].split('~')[0]
+                if not match['numbers'] and numbers:
+                    match['numbers']=numbers
+                prior=match['platforms'].get(platform,0)
+                match['platforms'][platform]=max(prior,11-rank)
+                match['score']+=match['platforms'][platform]-prior
     unique={id(v):v for group in buckets.values() for v in group}
     return sorted(unique.values(),key=lambda a:(a['score'],a['ts']),reverse=True)[:30]
 
