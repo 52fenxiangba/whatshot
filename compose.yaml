@@ -8,6 +8,11 @@ services:
     environment:
       SITE_URL: ${SITE_URL:?Set SITE_URL}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
+      AI_BASE_URL: "${AI_BASE_URL:-}"
+      AI_API_KEY: "${AI_API_KEY:-}"
+      AI_MODEL: "${AI_MODEL:-}"
+      BAIDU_TOKEN: "${BAIDU_TOKEN:-}"
+      INDEXNOW_KEY: "${INDEXNOW_KEY:-}"
     volumes:
       - store:/app/data
     healthcheck:

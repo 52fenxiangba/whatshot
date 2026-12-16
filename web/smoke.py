@@ -62,6 +62,46 @@ async def check():
             ET.fromstring((await c.get(path)).content)
         for k in [*w.nav,'admin','saved','ai-timeline','search','board/'+s['id']]:
             assert (await c.get('/'+k)).status_code==200,k
+        policy=dict(csrf=w.csrf,action='content',quota=1,blocked='标题',friends='示例|https://example.com')
+        assert (await c.post('/admin',data=policy)).status_code==303
+        assert (await c.get(item)).status_code==404
+        assert item not in (await c.get('/search?q=标题')).text
+        assert (await c.get('/api/'+s['id'])).json()['data']==[]
+        assert '标题' not in (await c.get('/rss/'+s['id'])).text
+        assert (await c.get('/sitemap/1.xml')).status_code==404
+        policy['blocked']=''
+        assert (await c.post('/admin',data=policy)).status_code==303
+        assert item in (await c.get('/sitemap/1.xml')).text
+        assert '示例' in (await c.get('/')).text
+        assert (await c.post('/admin',data=dict(policy,friends='坏|javascript:alert(1)'))).status_code==400
+        assert (await c.post('/admin',data=dict(form,id=s['id'],seconds=299))).status_code==400
+        assert (await c.post('/admin',data=dict(form,id=s['id'],seconds=3600,pinned='on'))).status_code==303
+        prefs=w.rows('select * from preferences where id=?',s['id'])[0]
+        assert prefs['seconds']==3600 and prefs['pinned']==1
+        requests=[]
+        def mock(request):
+            requests.append(request)
+            if request.url.path=='/v1/chat/completions':
+                return httpx.Response(200,json={'choices':[{'message':{'content':'模拟摘要<script>'}}]})
+            if request.url.host=='api.indexnow.org':
+                assert json.loads(request.content)['host']=='example.com'
+                return httpx.Response(202)
+            assert request.url.host=='data.zz.baidu.com'
+            return httpx.Response(200,json={'success':2})
+        original=httpx.AsyncClient
+        env=dict(AI_BASE_URL='https://example.com/v1',AI_MODEL='demo',AI_API_KEY='fake-secret',
+                 INDEXNOW_KEY='test-key-123',BAIDU_TOKEN='example')
+        with patch.dict(os.environ,env),patch.object(w,'base','https://example.com'),patch.object(
+                w.content.httpx,'AsyncClient',side_effect=lambda **kw:original(transport=httpx.MockTransport(mock),**kw)):
+            await w.ai_once()
+            await w.ai_once()
+            assert w.ai_count()==1 and len(requests)==1
+            assert '模拟摘要&lt;script&gt;' in (await c.get(item)).text
+            assert (await c.get('/test-key-123.txt')).text=='test-key-123'
+            for engine in ('baidu','bing'):
+                assert (await c.post('/admin',data=dict(action='push',csrf=w.csrf,engine=engine))).status_code==303
+            assert len(requests)==3 and 'fake-secret' not in (await c.get('/admin')).text
+        assert w.content.cloud([{'title':'人工智能发展'},{'title':'人工智能技术'}])['人工智能']==2
         form.pop('enabled')
         form['id']=s['id']
         await c.post('/admin',data=form)

@@ -1,3 +1,4 @@
+from web import content
 import zlib, shutil, unicodedata
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
 from contextlib import asynccontextmanager, suppress
@@ -42,6 +43,9 @@ create table if not exists headlines(
 ) without rowid;
 create table if not exists attempts(seq integer primary key,id text,ts integer,duration integer,total integer,error text);
 create table if not exists retries(id text primary key,next_ts integer,tries integer);
+create table if not exists preferences(id text primary key,seconds int,pinned int);
+create table if not exists insights(uid text primary key,ts int,body text);
+create table if not exists ai_usage(day text primary key,total int);
 create table if not exists settings(k text primary key,v text);
 """)
 nav = {'':'首页','events':'热点','boards':'热榜','flash':'快讯','social':'社媒','gold':'金价'}
@@ -79,10 +83,27 @@ def rows(sql,*params):
     return [dict(r) for r in db.execute(sql,params)]
 
 def sources(all_rows=False):
-    return rows('select * from sources '+('' if all_rows else 'where enabled=1 ')+'order by pos,id')
+    return rows('select sources.*,coalesce(seconds,0) seconds,coalesce(pinned,0) pinned from sources left join preferences using(id) '+('' if all_rows else 'where enabled=1 ')+'order by pos,id')
 
 def settings():
     return dict(db.execute('select k,v from settings'))
+
+def normalize(text):
+    return unicodedata.normalize('NFKC',text).casefold()
+
+def terms(raw):
+    return tuple(normalize(w.strip()) for w in raw.splitlines() if w.strip())
+
+blocked=terms(settings().get('blocked',''))
+
+def visible(x):
+    if not blocked:
+        return True
+    text=normalize(' '.join(str(x.get(k) or '') for k in ('title','text','desc','content')))
+    return not any(w in text for w in blocked)
+
+def allowed(items):
+    return [x for x in items if visible(x)] if blocked else items
 
 config.ROUTE_PROXY = settings().get('proxy',config.ROUTE_PROXY)
 
@@ -115,7 +136,7 @@ def index_titles(key,ts,items):
     db.execute('delete from headlines where id=?',(key,))
     db.executemany('insert into headlines values(?,?,?,?,?,?)',(
         (key,i,ts,x['uid'],x['title'],x['title'].casefold())
-        for i,x in enumerate(items,1)
+        for i,x in enumerate(allowed(items),1)
     ))
 
 def sync_titles():
@@ -182,16 +203,17 @@ async def scheduler():
             now=int(time.time())
             if now>=cleanup:
                 with db:
+                    db.execute('delete from insights where ts<?',(now-2592000,))
                     db.execute('delete from attempts where seq<=(select max(seq)-5000 from attempts)')
                     db.execute('delete from headlines where ts<?',(now-2592000,))
                     db.execute('delete from history where ts<?',(now-2592000,))
                 cleanup=now+3600
             interval=int(settings().get('interval',1800))
             free=max(0,4-len(locks))
-            due=rows('''select s.* from sources s left join retries r using(id)
-                where enabled=1 and (attempt<? or r.next_ts between 1 and ?)
-                order by case when r.next_ts between 1 and ? then 0 else 1 end,attempt,pos,id limit 4''',
-                now-interval,now,now)
+            due=rows('''select s.* from sources s left join retries r using(id) left join preferences p using(id)
+                where enabled=1 and (attempt<?-coalesce(nullif(p.seconds,0),?) or r.next_ts between 1 and ?)
+                order by case when r.next_ts between 1 and ? then 0 else 1 end,coalesce(p.pinned,0) desc,attempt,pos,id limit 4''',
+                now,interval,now,now)
             pending=[s for s in due if s['id'] not in locks]
             for source in pending[:free]:
                 workers.create_task(collect(source))
@@ -200,8 +222,12 @@ async def scheduler():
 @asynccontextmanager
 async def lifespan(app):
     sync_titles()
+    ai_task=asyncio.create_task(ai_loop())
     task=asyncio.create_task(scheduler()) if os.getenv('COLLECT','1')=='1' else None
     yield
+    ai_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await ai_task
     if task:
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -218,12 +244,13 @@ def stamp(t,fmt='%m-%d %H:%M'):
 templates.globals.update(modules=modules,icons=icons,layout=layout,stamp=stamp,nav=nav,base=base)
 
 def render(req,title,section='',**ctx):
+    ctx['friends']=json.loads(ctx['cfg'].get('links','[]'))
     body=templates.get_template('page.html').render(title=title,section=section,path=req.url.path+("?" + req.url.query if req.url.query and not req.url.query.startswith("ts=") else ""),**ctx)
     return HTMLResponse(body,headers={'X-Frame-Options':'DENY','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'"})
 
 def snapshot(s,ts=0):
     r=db.execute('select ts,items from history where id=? and ts<=? order by ts desc limit 1',(s['id'],ts or 9999999999)).fetchone()
-    return dict(s,ts=r[0] if r else 0,entries=unpack(r[1]) if r else [])
+    return dict(s,ts=r[0] if r else 0,entries=allowed(unpack(r[1])) if r else [])
 
 def find(key):
     result=rows('select * from sources where id=? and enabled=1',key)
@@ -250,7 +277,7 @@ def read_trend(connection,key,uid):
         raw=zlib.decompress(r[1]) if isinstance(r[1],bytes) else r[1].encode()
         if uid.encode() not in raw:
             continue
-        for rank,x in enumerate(json.loads(raw),1):
+        for rank,x in enumerate(allowed(json.loads(raw)),1):
             if x['uid']==uid:
                 if item is None:
                     item=x
@@ -263,7 +290,7 @@ def read_trend(connection,key,uid):
 @app.get('/item/{key}/{uid}')
 async def board(request:Request,key:str,uid:str='',ts:int=0):
     s=find(key)
-    if not uid and not s['attempt'] and os.getenv('COLLECT','1')=='1' and len(locks)<8:
+    if not uid and not ts and not s['attempt'] and os.getenv('COLLECT','1')=='1' and len(locks)<8:
         await collect(s)
     if not 0<=ts<=9999999999:
         raise HTTPException(400,'时间无效')
@@ -294,10 +321,12 @@ async def board(request:Request,key:str,uid:str='',ts:int=0):
     else:
         async with trend_slots:
             item,points,metric=await asyncio.to_thread(disk_trend,key,uid)
-    if not item:
+    if not item or not visible(item):
         raise HTTPException(404)
+    note=db.execute('select body from insights where uid=?',(uid,)).fetchone()
+    insight=note[0] if note and visible({'text':note[0]}) else ''
     return render(request,item['title'],s['section'],board=b,item=item,points=points[::-1],
-                  best=min(p[2] for p in points),metric=metric,cfg=settings())
+                  best=min(p[2] for p in points),metric=metric,insight=insight,cfg=settings())
 
 @app.get('/api/{key}')
 @app.get('/rss/{key}')
@@ -355,6 +384,7 @@ def auth(user=Depends(HTTPBasic())):
 
 @app.api_route('/admin',methods=['GET','POST'],dependencies=[Depends(auth)])
 async def admin(request:Request):
+    global blocked
     if request.method=='GET':
         counts=rows('''select count(*) total,sum(enabled=0) disabled,
             sum(enabled=1 and attempt=0) pending,
@@ -366,12 +396,49 @@ async def admin(request:Request):
             db.execute('pragma page_size').fetchone()[0]/2**20,1),
             retry=db.execute('select count(*) from retries join sources using(id) where enabled=1 and next_ts>0').fetchone()[0],
             auto=os.getenv('COLLECT','1')=='1')
-        return render(request,'站点管理','admin',health=health,logs=logs,counts=counts,cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
+        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),counts=counts,cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
     f=await request.form()
     if f.get('csrf')!=csrf:
         raise HTTPException(403)
     try:
-        if f.get('action')=='batch':
+        if f.get('action')=='content':
+            limit=int(f['quota'])
+            if not 0<=limit<=100 or len(f['blocked'])>4000 or len(terms(f['blocked']))>100:
+                raise ValueError
+            friends=[]
+            for line in f['friends'].splitlines():
+                if not line.strip():
+                    continue
+                name,link=map(str.strip,line.split('|',1))
+                if not name or not safe(link) or not link.startswith('https://') or len(line)>500:
+                    raise ValueError
+                friends.append((name,link))
+            if len(friends)>50:
+                raise ValueError
+            old=blocked
+            values=dict(quota=str(limit),blocked=f['blocked'],friends=f['friends'],
+                        links=json.dumps(friends,ensure_ascii=False))
+            try:
+                with db:
+                    db.executemany('insert or replace into settings values(?,?)',values.items())
+                    blocked=terms(values['blocked'])
+                    if old!=blocked:
+                        for src in sources(True):
+                            b=snapshot(src)
+                            index_titles(src['id'],b['ts'],b['entries'])
+            except Exception:
+                blocked=old
+                raise
+        elif f.get('action')=='push':
+            links=rows('''select h.id,h.uid from headlines h join sources s using(id)
+                    where enabled=1 order by h.ts desc,h.rank,h.id limit 19''')
+            paths=['/']+['/item/'+x['id']+'/'+x['uid'] for x in links]
+            try:
+                msg=await content.push(f['engine'],base,paths)
+            except (httpx.HTTPError,ValueError,KeyError,TypeError):
+                msg='提交失败，请检查站点域名、凭据和网络'
+            status('push_status',msg)
+        elif f.get('action')=='batch':
             ids=json.loads(f['ids'])
             if not isinstance(ids,list) or not 1<=len(ids)<=5000 or f['enabled'] not in ('0','1'):
                 raise ValueError
@@ -413,23 +480,30 @@ async def admin(request:Request):
                 if not f['name'].strip() or f['section'] not in ['boards','flash','social','gold'] or not f['cat'].strip():
                     raise ValueError
                 vals=(f['name'],f['section'],f['cat'],int(f['pos']),int('enabled' in f))
-                if not key:
-                    if not safe(f['url']) or not f['url'].startswith('https://'):
+                seconds=int(f.get('seconds') or 0)
+                if seconds and not 300<=seconds<=86400:
+                    raise ValueError
+                with db:
+                    if not key:
+                        if not safe(f['url']) or not f['url'].startswith('https://'):
+                            raise ValueError
+                        key='rss-'+secrets.token_hex(6)
+                        db.execute('insert into sources(id,name,section,cat,pos,enabled,url) values(?,?,?,?,?,?,?)',(key,*vals,f['url']))
+                    elif db.execute('update sources set name=?,section=?,cat=?,pos=?,enabled=? where id=?',(*vals,key)).rowcount!=1:
                         raise ValueError
-                    with db:
-                        db.execute('insert into sources(id,name,section,cat,pos,enabled,url) values(?,?,?,?,?,?,?)',('rss-'+secrets.token_hex(6),*vals,f['url']))
-                else:
-                    with db:
-                        db.execute('update sources set name=?,section=?,cat=?,pos=?,enabled=? where id=?',(*vals,key))
+                    if 'seconds' in f:
+                        db.execute('insert or replace into preferences values(?,?,?)',(key,seconds,int('pinned' in f)))
     except (ValueError,KeyError,TypeError,OverflowError):
-        raise HTTPException(400,'请检查栏目、名称、地址、代理或时间间隔')
+        raise HTTPException(400,'请检查表单，链接须符合地址要求，独立间隔为 0 或 300 至 86400 秒，敏感词最多 100 个')
     public_cache.clear()
+    if f.get('action') in ('content','push'):
+        return RedirectResponse('/admin#content',303)
     return RedirectResponse('/admin?edit='+quote(f.get('id','')),303)
 
 def events(catalog,ai):
     buckets={}
     for s in catalog:
-        if s['section'] not in ('boards','flash','social') or s['pos']>=200:
+        if s['section'] not in ('boards','flash','social') or (s['pos']>=200 and not s.get('pinned')):
             continue
         b=snapshot(s)
         for rank,x in enumerate(b['entries'][:10],1):
@@ -448,10 +522,11 @@ def events(catalog,ai):
                 if score>best:
                     best,match=score,candidate
             if match is None:
-                match=dict(x,grams=grams,numbers=numbers,platforms={},score=0,refs={},ts=b['ts'])
+                match=dict(x,timeline=[],grams=grams,numbers=numbers,platforms={},score=0,refs={},ts=b['ts'])
                 for g in grams:
                     buckets.setdefault(g,[]).append(match)
             if s['id'] not in match['refs']:
+                match['timeline'].append((b['ts'],s['name'],rank,s['id'],x['uid']))
                 match['refs'][s['id']]=(s['name'],x['uid'])
                 platform=s['id'].split('~')[0]
                 if not match['numbers'] and numbers:
@@ -469,6 +544,52 @@ def index_candidates(grams,buckets):
             if id(a) not in seen:
                 seen.add(id(a))
                 yield a
+
+def status(key,message):
+    with db:
+        db.execute('insert or replace into settings values(?,?)',(key,stamp(time.time())+' · '+message))
+
+def ai_count():
+    row=db.execute('select total from ai_usage where day=?',(stamp(time.time(),'%Y-%m-%d'),)).fetchone()
+    return row[0] if row else 0
+
+async def ai_once():
+    cfg=settings()
+    if ai_count()>=int(cfg.get('quota',0)):
+        return
+    if not all(os.getenv(k) for k in ('AI_BASE_URL','AI_API_KEY','AI_MODEL')):
+        status('ai_status','等待配置 AI 服务')
+        return
+    for topic in events(sources(),False):
+        uid=topic['uid']
+        if db.execute('select 1 from insights where uid=?',(uid,)).fetchone():
+            continue
+        with db:
+            db.execute('insert into ai_usage values(?,1) on conflict(day) do update set total=total+1',
+                       (stamp(time.time(),'%Y-%m-%d'),))
+        async with asyncio.timeout(50):
+            body=await content.analyze(topic)
+        if visible(topic) and visible({'text':body}):
+            with db:
+                db.execute('insert or replace into insights values(?,?,?)',(uid,int(time.time()),body))
+            status('ai_status','已生成热点分析')
+        else:
+            status('ai_status','内容已过滤')
+        break
+
+async def ai_loop():
+    while True:
+        try:
+            await ai_once()
+        except Exception as exc:
+            status('ai_status','调用失败 · '+type(exc).__name__)
+        await asyncio.sleep(300)
+
+@app.get('/{verification}.txt')
+async def verification_file(verification:str):
+    if not content.index_key() or verification!=content.index_key():
+        raise HTTPException(404)
+    return Response(verification,media_type='text/plain')
 
 @app.get('/')
 @app.get('/{section}')
@@ -504,7 +625,7 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
     cards=[snapshot(s) for s in group[(page-1)*8:page*8]]
     if not section:
         cards=[]
-        for s in catalog:
+        for s in sorted(catalog,key=lambda x:-x['pinned']):
             if s['section']=='boards' and s['attempt'] and not s['error']:
                 current=snapshot(s)
                 if not current['entries']:
@@ -516,7 +637,7 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
     releases=[]
     if section in ('ai-timeline',''):
         for r in db.execute("select history.* from history join sources using(id) where enabled=1 and pos<200 order by ts desc limit 120"):
-            for x in unpack(r['items']):
+            for x in allowed(unpack(r['items'])):
                 if re.search('模型|GPT|Claude|Gemini|DeepSeek|千问',x['title'],re.I) and re.search('发布|上线|推出|开源',x['title']) and x['uid'] not in {a['uid'] for a in releases}:
                     releases.append(dict(x,key=r['id'],ts=r['ts']))
             if len(releases)>=100:
@@ -534,7 +655,7 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
             if not section:
                 continue
             for r in db.execute("select max(ts),items from history where id=? and ts>? group by date(ts,'unixepoch','localtime')",(b['id'],int(time.time())-86400*(30 if days==30 else 7))):
-                for x in unpack(r[1]):
+                for x in allowed(unpack(r[1])):
                     if x['uid']==target['uid'] and x.get('sellPrice'):
                         daily.setdefault(stamp(r[0],'%Y-%m-%d'),[]).append(x['sellPrice'])
                         break
@@ -547,7 +668,7 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
                 briefs.append(snapshot(s))
                 if len(briefs)>=4:
                     break
-    response=render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope,result=result,cards=cards,briefs=briefs,prices=prices,trend=trend,stats=stats,group=group,cats=cats,cat=cat,q=q,page=page,ai=ai,hot=hot,releases=releases,cfg=settings())
+    response=render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope,result=result,cards=cards,briefs=briefs,prices=prices,trend=trend,stats=stats,group=group,cats=cats,cat=cat,q=q,page=page,ai=ai,hot=hot,cloud=content.cloud(hot),releases=releases,cfg=settings())
     if cacheable:
         public_cache[cache_key]=(time.monotonic()+12,response.body,dict(response.headers))
     return response

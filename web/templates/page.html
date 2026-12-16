@@ -39,13 +39,30 @@
 {% elif section=='developers' %}<article><h1>开发者中心</h1><p>打开任意榜单，点击 JSON 或 RSS 即可获取对应订阅地址。接口只读取本站最近一次采集结果。</p><h2>微博热搜</h2><a href="/api/weibo">{{base}}/api/weibo</a><p><a href="/rss/weibo">{{base}}/rss/weibo</a></p><a href="/search">查找更多榜单 →</a></article>
 {% elif section=='admin' %}
 <div class="adminTitle"><h1>站点管理</h1><span>● 服务已运行 {{health.minutes}} 分钟</span></div>
-<div class="links"><a href="#sources">数据源</a><a href="#design">网站与 SEO</a><a href="#collector">采集设置</a><a href="#logs">采集日志</a></div>
+<div class="links"><a href="#sources">数据源</a><a href="#content">内容与 AI</a><a href="#design">网站与 SEO</a><a href="#collector">采集设置</a><a href="#logs">采集日志</a></div>
 <article class="monitor"><strong>自动采集{{'已启用' if health.auto else '已暂停'}}</strong><span>正在采集 {{health.busy}}</span><span>待重试 {{health.retry}}</span><span>数据库 {{health.size}} MB</span><span>磁盘剩余 {{health.free}} GB</span></article>
 <section class="health">{% for k,name in [('success','采集成功'),('failed','采集失败'),('pending','等待采集'),('disabled','已停用')] %}<button data-state="{{k}}"><strong>{{counts[k]}}</strong>{{name}}</button>{% endfor %}</section>
 <p>点击状态筛选下方数据源。再次点击可清除筛选。</p><article id="sources"><h3>数据源与分类 · {{catalog|length}}</h3><input id="filter" placeholder="按平台、分类或错误过滤"><form id="batch" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="batch"><input type="hidden" name="ids">
 <span id="matches"></span><button name="enabled" value="1">批量启用</button><button name="enabled" value="0">批量停用</button></form>
 <select id="source"><option value="">＋ 新增 RSS / Atom</option>{% for s in catalog %}<option value="{{s.id}}" data-source="{{s|tojson|forceescape}}">{{s.name}} · {{s.cat}} · {{s.id}} {{s.error}} {{'已停用' if not s.enabled}}</option>{% endfor %}</select>
-<form id="edit" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id"><label>名称<input name="name" required></label><label>栏目<select name="section">{% for k in ['boards','flash','social','gold'] %}<option value="{{k}}">{{nav[k]}}</option>{% endfor %}</select></label><label>分类<input name="cat" required value="综合"></label><label>排序值（小的优先）<input type="number" name="pos" value="10" required></label><label>新增订阅地址<input name="url" type="url" placeholder="https://"></label><label><input type="checkbox" name="enabled" checked> 启用</label><button class="primary">保存来源</button><button name="action" value="refresh">立即采集</button></form></article>
+<form id="edit" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id"><label>名称<input name="name" required></label><label>栏目<select name="section">{% for k in ['boards','flash','social','gold'] %}<option value="{{k}}">{{nav[k]}}</option>{% endfor %}</select></label><label>分类<input name="cat" required value="综合"></label><label>排序值（小的优先）<input type="number" name="pos" value="10" required></label><label>采集间隔（300–86400 秒，0 跟随全局）<input type="number" min="0" max="86400" name="seconds" value="0" required></label>
+<label><span><input type="checkbox" name="pinned"> 首页热榜置顶</span></label>
+<label>新增订阅地址<input name="url" type="url" placeholder="https://"></label><label><input type="checkbox" name="enabled" checked> 启用</label><button class="primary">保存来源</button><button name="action" value="refresh">立即采集</button></form></article>
+<article id="content"><h3>内容与 AI</h3>
+<p>分析任务每 5 分钟最多处理一个热点。开启后会向已配置的模型发送标题、摘要及来源，可能产生费用。今天已请求 {{usage}} 次。</p>
+<div class="credentials">{% for k,v in keys.items() %}<span>{{k}} · {{'已配置' if v else '未配置'}}</span>{% endfor %}</div>
+<form method="post">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="content">
+<label>AI 每日请求上限（0 关闭，最多 100）<input type="number" name="quota" min="0" max="100" value="{{cfg.quota or 0}}" required></label>
+<label>分析状态<small>{{cfg.ai_status or '暂无调用记录'}}</small></label>
+<label>敏感词 · 每行一个，最多 100 个<textarea name="blocked" rows="5" maxlength="4000">{{cfg.blocked}}</textarea></label>
+<label>友情链接 · 每行 名称|HTTPS 地址<textarea name="friends" rows="5" placeholder="示例站|https://example.com">{{cfg.friends}}</textarea></label>
+<button class="primary">保存内容设置</button></form>
+<h3>搜索引擎推送</h3><p>手动提交 {{base}} 首页和最近采集的最多 19 个详情页。接口接收后仍需等待搜索引擎决定是否收录。</p>
+<form method="post" id="push"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="push">
+<button name="engine" value="baidu" {{'disabled' if not keys.BAIDU_TOKEN}}>推送百度</button>
+<button name="engine" value="bing" {{'disabled' if not keys.INDEXNOW_KEY}}>推送必应 IndexNow</button></form>
+<small>{{cfg.push_status or '暂无推送记录'}}</small></article>
 <article id="design"><h3>网站与 SEO</h3>
 <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="appearance">
 {% for k,label in [('brand','网站名称'),('logo','Logo 地址（HTTPS）'),('icp','备案号'),('seo','首页标题'),('keywords','关键词'),('description','首页描述'),('top_ad','页首广告文案'),('top_link','页首链接（HTTPS）'),('middle_ad','首页第三个模块下方广告'),('middle_link','首页广告链接（HTTPS）')] %}
@@ -59,6 +76,7 @@
 {% for r in logs %}<a class="logrow" href="/admin?edit={{r.id|urlencode}}#sources"><small>{{stamp(r.ts,'%m-%d %H:%M:%S')}}</small><span>{{r.name}}</span><span class="{{'bad' if r.error}}">{{r.error or (r.total|string+' 条')}}</span><small>{{r.duration}} ms</small></a>{% else %}<p>暂无记录，下一次采集完成后显示。</p>{% endfor %}</article>
 {% elif item %}
 <article class="detail"><a href="/board/{{board.id}}">{{board.name}} ›</a><h1>{{item.title}}</h1><p>{{item.text}}</p>{% if item.url %}<a class="primary" rel="noopener noreferrer" target="_blank" href="{{item.url}}">查看原文 ↗</a>{% endif %}
+{% if insight %}<section class="insight"><h2>AI 热点解读</h2><small>根据采集材料自动生成，未经核实，请以原文为准。</small><p>{{insight}}</p></section>{% endif %}
 {% set unit={'sellPrice':'售价（元/克）','hot':'热度'}.get(metric,'排名') %}
 <div class="summary">
 <div>最近排名<strong>第 {{points[-1][2]}} 名</strong></div>
@@ -86,7 +104,10 @@
 </section>{% endif %}{{card(board,true)}}
 {% elif section=='saved' %}<h1>我的收藏</h1><div id="saved" class="links"></div>
 {% elif section=='events' %}<p class="live">● 实时热度</p><h1>{{'AI' if ai else '综合'}}榜</h1><p>按各榜前十名的标题相似度聚合，同一来源的多个子榜只计最高分。</p><div class="links"><a href="/events">综合榜</a><a href="?ai=1">AI 榜</a><a href="/ai-timeline">AI 模型发布</a></div>
-<section class="eventslist">{% for x in hot %}<article><b>NO.{{'%02d'|format(loop.index)}}</b><h2><a href="/item/{{x.refs|first}}/{{(x.refs.values()|first)[1]}}">{{x.title}}</a></h2><p>{{x.text[:125]}}</p><footer><div>{% for k,v in x.refs.items() %}<a href="/item/{{k}}/{{v[1]}}">{{v[0]}}　</a>{% endfor %}</div><strong>{{x.score}} 分<small>{{x.platforms|length}} 个来源</small></strong></footer></article>{% else %}暂无匹配数据{% endfor %}</section>
+{% if cloud %}<article class="wordcloud"><h3>热点关键词</h3>{% for word,n in cloud.items() %}<a href="/search?q={{word|urlencode}}" style="font-size:{{14+[n*2,16]|min}}px">{{word}} <small>{{n}}</small></a>{% endfor %}</article>{% endif %}
+<section class="eventslist">{% for x in hot %}<article><b>NO.{{'%02d'|format(loop.index)}}</b><h2><a href="/item/{{x.refs|first}}/{{(x.refs.values()|first)[1]}}">{{x.title}}</a></h2><p>{{x.text[:125]}}</p>
+<details class="chronology"><summary>跨平台时间线 · {{x.timeline|length}} 条记录</summary><small>各榜最近采集时间，不代表事件发生时间</small>
+{% for ts,name,rank,key,uid in x.timeline|sort %}<a href="/item/{{key}}/{{uid}}"><small>{{stamp(ts)}}</small>{{name}} · 第 {{rank}} 名</a>{% endfor %}</details><footer><div>{% for k,v in x.refs.items() %}<a href="/item/{{k}}/{{v[1]}}">{{v[0]}}　</a>{% endfor %}</div><strong>{{x.score}} 分<small>{{x.platforms|length}} 个来源</small></strong></footer></article>{% else %}暂无匹配数据{% endfor %}</section>
 {% elif section=='ai-timeline' %}<h1>AI 模型发布</h1><p>按采集时间排列 · 关键词匹配，未经人工核实</p><article>{% for x in releases %}<a class="row" href="/item/{{x.key}}/{{x.uid}}">{{stamp(x.ts)}}　{{x.title}}</a>{% else %}暂无匹配报道{% endfor %}</article>
 {% else %}
 {% if section=='search' %}
@@ -113,5 +134,5 @@
 {% if cfg.ad and cfg.link and section!='admin' %}<a class="ad" href="{{cfg.link}}" rel="sponsored nofollow">广告　{{cfg.ad}} ↗</a>{% endif %}
 {% if cards and section %}<section class="grid">{% for b in cards %}{{card(b)}}{% endfor %}</section>{% endif %}
 {% if group %}<div class="links">{% if page>1 %}<a href="?scope={{scope}}&cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page-1}}">← 上一页</a>{% endif %}第 {{page}} / {{(group|length+7)//8}} 页{% if group|length>page*8 %}<a href="?scope={{scope}}&cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page+1}}">下一页 →</a>{% endif %}</div>{% endif %}
-</main><footer class="foot">{{brand}} · 独立部署版{% if cfg.icp %}　<a href="https://beian.miit.gov.cn/" rel="nofollow">{{cfg.icp}}</a>{% endif %}　<a href="https://github.com/52fenxiangba/whatshot/tree/web-site">GitHub</a>　<a href="/sitemap.xml">站点地图</a></footer></body></html>
+{% if friends and not section %}<div class="links friends">友情链接{% for name,link in friends %}<a href="{{link}}" rel="noopener" target="_blank">{{name}}</a>{% endfor %}</div>{% endif %}</main><footer class="foot">{{brand}} · 独立部署版{% if cfg.icp %}　<a href="https://beian.miit.gov.cn/" rel="nofollow">{{cfg.icp}}</a>{% endif %}　<a href="https://github.com/52fenxiangba/whatshot/tree/web-site">GitHub</a>　<a href="/sitemap.xml">站点地图</a></footer></body></html>
 

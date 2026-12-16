@@ -45,6 +45,7 @@ if($("#source")){
  function choose(){
   const src=JSON.parse(select.selectedOptions[0].dataset.source||'{"section":"boards","cat":"综合","pos":10,"enabled":1}')
   for(const key of ["id","name","section","cat","pos","url"])fields[key].value=src[key]??""
+  fields.seconds.value=src.seconds||0;fields.pinned.checked=!!src.pinned
   fields.enabled.checked=!!src.enabled;fields.url.disabled=!!src.id;fields.url.required=!src.id;fields.action.hidden=!src.enabled||!src.id
  }
  select.value=new URLSearchParams(location.search).get("edit")||""
@@ -174,3 +175,5 @@ for(const img of document.querySelectorAll("img.platform")){
  img.addEventListener("load",show)
  if(img.complete)show()
 }
+
+if($("#push"))$("#push").onsubmit=e=>{if(!confirm(e.submitter.textContent+"，确认提交本站公开网址？"))e.preventDefault()}
