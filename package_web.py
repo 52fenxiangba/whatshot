@@ -16,12 +16,10 @@ with read_tag(version) as z:
         if path.endswith('/'):
             continue
         folder={'rollback.sh':'恢复','宝塔部署.md':'说明'}.get(path,'更新')
-        if folder=='恢复' and len(sys.argv)>3:
-            continue
         z.extract(path,target/folder)
 if len(sys.argv)>3:
     with read_tag(sys.argv[3]) as old:
-        old.extractall(target/'恢复')
+        old.extractall(target/'恢复',members=[n for n in old.namelist() if n!='rollback.sh'])
 elif version!='v0.1.0':
     raise ValueError('需要指定上一版本标签')
 archive=dest/f'whatshot-baota-{version}.zip'

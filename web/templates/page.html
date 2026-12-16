@@ -1,12 +1,12 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{ title }} · 什么火了{% if not section %} · 今日热榜、全网热搜与实时快讯{% endif %}</title>
+<link rel="icon" href="/static/fire.svg"><title>{{ title }} · 什么火了{% if not section %} · 今日热榜、全网热搜与实时快讯{% endif %}</title>
 <meta name="description" content="{{ (item.text if item and item.text else title+' · 汇集全网热门话题、实时快讯与各平台热榜，查看排名变化和历史趋势。')[:150] }}">
 {% if section in ['admin','search','saved'] %}<meta name="robots" content="noindex">{% else %}<link rel="canonical" href="{{base}}{{path}}">{% endif %}
 <link rel="stylesheet" href="/static/site.css"><script defer src="/static/site.js"></script></head>
 <body class="{{section or 'home'}}">
 {% macro mark() %}<svg width="29" height="30" viewBox="0 0 32 34" aria-hidden="true"><defs><linearGradient id="fire" x2="0" y2="1"><stop stop-color="#ffda00"/><stop offset=".53" stop-color="#ff5800"/><stop offset="1" stop-color="#ff003d"/></linearGradient></defs><path fill="url(#fire)" d="M19 1C6 9 16 12 8 19Q6 15 8 12C-7 28 16 41 25 28Q31 22 24 14L21 20C22 13 13 11 19 1M23 10L28 3L27 10Z"/><path fill="white" d="M16 30Q8 28 15 21L16 25L20 20Q24 29 16 30"/></svg>{% endmacro %}
-<header><a class="brand" href="/">{{mark()}}什么火了</a><nav>{% for k,v in nav.items() %}<div><a class="{{'on' if k==section}}" href="/{{ {'boards':'news','flash':'newsflash'}.get(k,k) }}">{{v}}{% if k %}<i>⌄</i>{% endif %}</a>{% if k %}<aside>{% if k=='events' %}<a href="/events">今日热点</a><a href="/events?ai=1">AI 热点</a><a href="/ai-timeline">AI 模型发布</a>{% else %}<a href="/{{ {'boards':'news','flash':'newsflash'}.get(k,k) }}">全部{{v}}</a><a href="/search">搜索榜单</a>{% endif %}</aside>{% endif %}</div>{% endfor %}</nav>
-<div class="tools"><a href="/search" aria-label="搜索"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></a><a class="desktop" href="/saved" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-5-6 5Z"/></svg></a><button id="theme" aria-label="切换明暗">☼</button><time></time><a class="desktop profile" href="/saved" aria-label="我的收藏"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></svg></a><button id="menu" aria-label="菜单">☰</button></div></header>
+<header><a class="brand" href="/">{{mark()}}什么火了</a><nav>{% for k,v in nav.items() %}<div><a class="{{'on' if k==section}}" href="/{{ {'boards':'news','flash':'newsflash'}.get(k,k) }}">{{v}}{% if k %}<i>⌄</i>{% endif %}</a>{% if k %}<aside>{% if k=='events' %}<a href="/events">今日热点</a><a href="/events?ai=1">AI 热点</a><a href="/ai-timeline">AI 模型发布</a>{% else %}<a href="/{{ {'boards':'news','flash':'newsflash'}.get(k,k) }}">全部{{v}}</a><a href="/search?scope={{k}}">搜索{{v}}</a>{% if k=='boards' %}{% for c in ['科技','娱乐','财经','游戏','社区','生活'] %}<a href="/news?cat={{c}}">{{c}}</a>{% endfor %}{% endif %}{% endif %}</aside>{% endif %}</div>{% endfor %}<div class="mobilelink"><a href="/ai-timeline">AI 发布</a></div><div class="mobilelink"><a href="/developers">开发者</a></div><div class="mobilelink"><a href="/saved">收藏</a></div></nav>
+<div class="tools"><a href="/search" aria-label="搜索"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></a><a class="desktop" href="/saved" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-5-6 5Z"/></svg></a><button id="theme" aria-label="切换明暗">☼</button><time></time><a class="desktop profile" href="/saved" aria-label="我的收藏"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></svg></a><button id="menu" aria-expanded="false" aria-label="菜单">☰</button></div></header>
 <main>
 {% macro row(b,x,i) %}<a class="row" href="/item/{{b.id}}/{{x.uid}}"><b>{{stamp(x.timestamp/1000,'%H:%M') if x.timestamp and b.section in ['flash','social'] else '%02d'|format(i)}}</b><div>{{x.title}}{% if x.text %}<small>{{x.text}}</small>{% endif %}</div><span>{{(x.sellPrice|string+' 元/克') if x.sellPrice else x.hot or ''}}</span></a>{% endmacro %}
 {% macro card(b,full=false) %}<article><h3><em>{{b.name[0]}}</em><a href="/board/{{b.id}}">{{b.name}}<small>{{stamp(b.ts)}}{% if b.error %} · 刷新失败{% endif %}</small></a><button data-fav="{{b.id}}" data-name="{{b.name}}" aria-label="收藏榜单">☆</button></h3>
@@ -30,7 +30,9 @@
 <h2>现在就去看看，什么火了。</h2><div class="links">{% for k,v in nav.items() if k %}<a href="/{{k}}">{{v}} ↗</a>{% endfor %}</div></section>
 {% elif section=='developers' %}<article><h1>开发者中心</h1><p>打开任意榜单，点击 JSON 或 RSS 即可获取对应订阅地址。接口只读取本站最近一次采集结果。</p><h2>微博热搜</h2><a href="/api/weibo">{{base}}/api/weibo</a><p><a href="/rss/weibo">{{base}}/rss/weibo</a></p><a href="/search">查找更多榜单 →</a></article>
 {% elif section=='admin' %}
-<h1>站点管理</h1><article><h3>采集与广告</h3><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="settings"><label>采集间隔（秒）<input name="interval" type="number" min="300" max="86400" value="{{cfg.interval or 1800}}"></label><label>按域名指定代理，未匹配直连<textarea name="proxy" placeholder='{"github.com":"socks5://127.0.0.1:1080"}'>{{cfg.proxy or '{}'}}</textarea></label><label>广告文案<input name="ad" value="{{cfg.ad}}"></label><label>广告链接<input type="url" name="link" value="{{cfg.link}}"></label><button class="primary">保存配置</button></form></article>
+<h1>站点管理</h1>
+<section class="health">{% for k,name in [('success','采集成功'),('failed','采集失败'),('pending','等待采集'),('disabled','已停用')] %}<button data-state="{{k}}"><strong>{{counts[k]}}</strong>{{name}}</button>{% endfor %}</section>
+<p>点击状态筛选下方数据源。再次点击可清除筛选。</p><article><h3>采集与广告</h3><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="settings"><label>采集间隔（秒）<input name="interval" type="number" min="300" max="86400" value="{{cfg.interval or 1800}}"></label><label>按域名指定代理，未匹配直连<textarea name="proxy" placeholder='{"github.com":"socks5://127.0.0.1:1080"}'>{{cfg.proxy or '{}'}}</textarea></label><label>广告文案<input name="ad" value="{{cfg.ad}}"></label><label>广告链接<input type="url" name="link" value="{{cfg.link}}"></label><button class="primary">保存配置</button></form></article>
 <article><h3>数据源与分类 · {{catalog|length}}</h3><input id="filter" placeholder="按平台、分类或错误过滤"><select id="source"><option value="">＋ 新增 RSS / Atom</option>{% for s in catalog %}<option value="{{s.id}}" data-source="{{s|tojson|forceescape}}">{{s.name}} · {{s.cat}} · {{s.id}} {{s.error}} {{'已停用' if not s.enabled}}</option>{% endfor %}</select>
 <form id="edit" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id"><label>名称<input name="name" required></label><label>栏目<select name="section">{% for k in ['boards','flash','social','gold'] %}<option value="{{k}}">{{nav[k]}}</option>{% endfor %}</select></label><label>分类<input name="cat" required value="综合"></label><label>排序值（小的优先）<input type="number" name="pos" value="10" required></label><label>新增订阅地址<input name="url" type="url" placeholder="https://"></label><label><input type="checkbox" name="enabled" checked> 启用</label><button class="primary">保存来源</button><button name="action" value="refresh">立即采集</button></form></article>
 {% elif item %}
@@ -43,17 +45,29 @@
 <section class="eventslist">{% for x in hot %}<article><b>NO.{{'%02d'|format(loop.index)}}</b><h2><a href="/item/{{x.refs|first}}/{{(x.refs.values()|first)[1]}}">{{x.title}}</a></h2><p>{{x.text[:125]}}</p><footer><div>{% for k,v in x.refs.items() %}<a href="/item/{{k}}/{{v[1]}}">{{v[0]}}　</a>{% endfor %}</div><strong>{{x.score}} 分</strong></footer></article>{% else %}暂无匹配数据{% endfor %}</section>
 {% elif section=='ai-timeline' %}<h1>AI 模型发布</h1><p>按采集时间排列 · 关键词匹配，未经人工核实</p><article>{% for x in releases %}<a class="row" href="/item/{{x.key}}/{{x.uid}}">{{stamp(x.ts)}}　{{x.title}}</a>{% else %}暂无匹配报道{% endfor %}</article>
 {% else %}
-{% if section=='search' %}<form><input type="search" name="q" value="{{q}}" placeholder="搜索平台、榜单名称" autofocus><button class="primary">搜索</button></form>{% endif %}
+{% if section=='search' %}
+<section class="lookup">
+<h1>搜索全站</h1>
+<form action="/search"><input type="search" name="q" maxlength="80" value="{{q}}" placeholder="输入热点、平台或榜单名称" aria-label="搜索关键词" autofocus>
+<select name="scope" aria-label="搜索栏目"><option value="">全部栏目</option>{% for k in ['boards','flash','social','gold'] %}<option value="{{k}}" {{'selected' if scope==k}}>{{nav[k]}}</option>{% endfor %}</select>
+<button class="primary">搜索</button></form>
+{% if q %}<h2>当前在榜内容</h2>
+<article>{% for x in hits[:20] %}<a class="match" href="/item/{{x.id}}/{{x.uid}}"><b>{{'%02d'|format(x.rank)}}</b><div>{{x.title}}<small>{{x.name}} · 第 {{x.rank}} 名　{{stamp(x.ts)}} 采集</small></div><span>↗</span></a>
+{% else %}<p>当前没有匹配的标题。试试缩短关键词，或切换到全部栏目。</p>{% endfor %}</article>
+<div class="links">{% if result>1 %}<a href="?q={{q|urlencode}}&scope={{scope}}&result={{result-1}}">← 上一页内容</a>{% endif %}{% if hits|length>20 %}<a href="?q={{q|urlencode}}&scope={{scope}}&result={{result+1}}">下一页内容 →</a>{% endif %}</div>
+{% else %}<div class="links">{% for word in ['微博','知乎','人工智能','黄金','GitHub'] %}<a href="?q={{word}}">{{word}}</a>{% endfor %}</div>{% endif %}
+</section>
+{% endif %}
 {% if section=='boards' %}<div class="links"><a href="/boards">全部</a>{% for c in cats %}<a class="{{'chosen' if cat==c}}" href="?cat={{c|urlencode}}">{{c}}</a>{% endfor %}</div>{% endif %}
-<details><summary>全部来源 · {{group|length}}　展开 ⌄</summary><div class="links">{% for s in group %}<a href="/board/{{s.id}}">{{s.name}}</a>{% endfor %}</div></details>
-<div class="strip">{% for s in group[:24] %}<a href="/board/{{s.id}}"><em>{{s.name[0]}}</em>{{s.name.split(' · ')[0]}}</a>{% endfor %}</div>
-<h1>{{cat or {'boards':'综合热榜','flash':'7×24 财经快讯','social':'社媒动态','gold':'今日金价'}.get(section,title)}} <small>{{group|length}} 个榜单</small></h1>
+{% if group %}<details><summary>全部来源 · {{group|length}}　展开 ⌄</summary><input id="boardFilter" type="search" aria-label="筛选榜单" placeholder="快速筛选榜单名称"><span id="boardCount" aria-live="polite"></span><div class="links">{% for s in group %}<a href="/board/{{s.id}}">{{s.name}}</a>{% endfor %}</div></details>
+<div class="strip">{% for s in group[:24] %}<a href="/board/{{s.id}}"><em>{{s.name[0]}}</em>{{s.name}}</a>{% endfor %}</div>{% endif %}
+<h1>{{cat or {'boards':'综合热榜','flash':'7×24 财经快讯','social':'社媒动态','gold':'今日金价','search':'匹配榜单'}.get(section,title)}} <small>{{group|length}} 个榜单</small></h1>
 {% if section=='gold' and prices %}<section class="goldstats">{% for label,n in [('最低售价',prices[0].sellPrice),('最高售价',prices[-1].sellPrice),('品牌均价',trend[-1][1] if trend else '—'),('品牌价差',(prices[-1].sellPrice-prices[0].sellPrice)|round(2))] %}<div>{{label}}<br><b>{{n}}</b> 元/克</div>{% endfor %}</section>
 <article class="goldbox"><div><h3>足金饰品排行 · 中国内地</h3>{% for x in prices %}<a class="row" href="/item/{{x.key}}/{{x.uid}}">{{x.brand}}<span>{{stamp(x.ts)}}　<b>{{x.sellPrice}}</b> 元/克</span></a>{% endfor %}</div>
 <div><h3>品牌均价走势</h3><a href="?days=7">近 7 天</a>　<a href="?days=30">近 30 天</a>{% if trend %}<canvas data-points="{{trend|tojson|forceescape}}"></canvas><small>{{trend[0][0]}} 至 {{trend[-1][0]}} · 仅统计当天有报价的品牌</small>{% else %}<p>暂无近期报价</p>{% endif %}</div></article><h2>各品牌金品类报价</h2>{% endif %}
 {% endif %}
 {% if cfg.ad and cfg.link and section!='admin' %}<a class="ad" href="{{cfg.link}}" rel="sponsored nofollow">广告　{{cfg.ad}} ↗</a>{% endif %}
 {% if cards and section %}<section class="grid">{% for b in cards %}{{card(b)}}{% endfor %}</section>{% endif %}
-{% if group %}<div class="links">{% if page>1 %}<a href="?cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page-1}}">← 上一页</a>{% endif %}第 {{page}} 页{% if group|length>page*8 %}<a href="?cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page+1}}">下一页 →</a>{% endif %}</div>{% endif %}
+{% if group %}<div class="links">{% if page>1 %}<a href="?scope={{scope}}&cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page-1}}">← 上一页</a>{% endif %}第 {{page}} / {{(group|length+7)//8}} 页{% if group|length>page*8 %}<a href="?scope={{scope}}&cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page+1}}">下一页 →</a>{% endif %}</div>{% endif %}
 </main><footer class="foot">什么火了 · 独立部署版　<a href="https://github.com/52fenxiangba/whatshot/tree/web-site">GitHub</a>　<a href="/sitemap.xml">站点地图</a></footer></body></html>
 

@@ -8,3 +8,23 @@ main{margin:auto;max-width:1520px;padding:24px;min-height:80vh}h1{font-size:28px
 @media(max-width:760px){.goldstats{grid-template-columns:1fr 1fr;padding:10px}.goldstats b{font-size:24px}.goldbox{display:block;padding:16px}.goldbox>div+div{border:0;padding:20px 0 0}.hero .stats{margin-top:31px;row-gap:19px}.hero p{margin-top:9px}}
 #features{max-width:1190px;scroll-margin-top:100px}#features h2{text-align:center;font-size:clamp(25px,3vw,44px);margin:100px 0 36px;font-weight:750}#features .links{justify-content:center}#features article{padding:26px}#features>article>h3{font-size:26px;margin-top:22px}.mini{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.mini article>a{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:2.1}.mini article>a:first-of-type{color:var(--pink)}
 @media(max-width:950px){.mini{grid-template-columns:repeat(2,minmax(0,1fr))}#features article{padding:15px}.mini{gap:7px}.mini article>a{font-size:13px}#features h2{margin:60px 0 24px}}
+[hidden],.mobilelink{display:none!important}
+.lookup{max-width:980px;margin:20px auto 38px}
+.lookup input{flex:1;min-width:160px}
+.lookup h2{font-size:21px;margin-top:28px}
+.match{display:flex;align-items:center;gap:20px;padding:15px 6px;font-size:17px}
+.match+.match{border-top:1px solid var(--line)}
+.match b{color:var(--accent);font:600 18px monospace}
+.match span{margin-left:auto;color:var(--mut)}
+.health{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.health button{padding:18px 8px;color:var(--mut);background:var(--card);border:1px solid var(--line);border-radius:14px}
+.health strong{display:block;font-size:29px;color:var(--fg);margin-bottom:4px}
+.health button:first-child strong{color:var(--accent)}
+.health button:nth-child(2) strong{color:var(--pink)}
+.health button[aria-pressed=true]{border-color:var(--accent)}
+#filter,#boardFilter{scroll-margin-top:80px}
+details[open]{padding:10px 14px;border-radius:16px;background:var(--card)}
+details[open] .links{max-height:350px}
+nav aside{max-height:70vh;overflow:auto}
+@media(max-width:960px){.mobilelink{display:block!important}.open nav{box-shadow:0 18px 30px #0001}.open nav i{display:none}}
+@media(max-width:600px){.lookup input{flex-basis:100%}.lookup select{flex:1}.health{grid-template-columns:1fr 1fr}.match{gap:12px;font-size:15px}.strip{clear:both}.strip:empty{display:none}details:not([open]){float:none}.links{max-width:100%}.links a{overflow-wrap:anywhere}.boards main>.links:first-child{margin-top:0}}

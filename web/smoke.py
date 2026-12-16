@@ -14,6 +14,10 @@ async def check():
     assert len(w.routes)>=2000
     transport=httpx.ASGITransport(app=w.app)
     async with httpx.AsyncClient(transport=transport,base_url='http://test') as c:
+        first=await c.get('/')
+        assert first.content==(await c.get('/')).content
+        raw=await c.get('/',headers={'accept-encoding':'identity'})
+        assert raw.content==first.content and 'content-encoding' not in raw.headers
         assert (await c.get('/admin')).status_code==401
         c.auth=('admin','local-test')
         assert (await c.post('/admin',data={'csrf':'bad'})).status_code==403
@@ -33,7 +37,15 @@ async def check():
         assert '20, 1]' in (await c.get(item)).text
         assert '42, 1]' in (await c.get(item)).text
         assert (await c.get('/api/'+s['id'])).json()['data'][0]['hot']==42
-        for path in ['/rss/'+s['id'],'/sitemap.xml']:
+        w.db.execute('delete from headlines')
+        w.sync_titles()
+        assert item in (await c.get('/search?q=标题&scope=boards')).text
+        assert item not in (await c.get('/search?q=标题&scope=gold')).text
+        assert item in (await c.get('/sitemap/1.xml')).text
+        assert '/sitemap/1.xml' in (await c.get('/sitemap.xml')).text
+        assert (await c.get('/sitemap/2.xml')).status_code==404
+        assert (await c.get('/news')).headers.get('content-encoding')=='gzip'
+        for path in ['/rss/'+s['id'],'/sitemap.xml','/sitemap/boards.xml','/sitemap/1.xml']:
             ET.fromstring((await c.get(path)).content)
         for k in [*w.nav,'admin','saved','ai-timeline','search','board/'+s['id']]:
             assert (await c.get('/'+k)).status_code==200,k
@@ -41,7 +53,32 @@ async def check():
         form['id']=s['id']
         await c.post('/admin',data=form)
         assert (await c.get(item)).status_code==404
-        assert item not in (await c.get('/sitemap.xml')).text
+        assert item not in (await c.get('/search?q=标题')).text
+        assert (await c.get('/sitemap/1.xml')).status_code==404
+        assert s['id'] not in (await c.get('/sitemap/boards.xml')).text
+        # Four slots, then refill around one slow request.
+        started=[]
+        async def fake_collect(src):
+            key=src['id']
+            started.append(key)
+            w.locks.add(key)
+            try:
+                if len(started)==1:
+                    await asyncio.Event().wait()
+                w.db.execute('update sources set attempt=? where id=?',(int(time.time()),key))
+            finally:
+                w.locks.discard(key)
+        sleep=asyncio.sleep
+        async def tick(seconds):
+            await sleep(0)
+            if len(started)>=7:
+                raise asyncio.CancelledError()
+        with patch.object(w,'collect',fake_collect),patch.object(asyncio,'sleep',tick):
+            try:
+                await asyncio.wait_for(w.scheduler(),timeout=2)
+            except asyncio.CancelledError:
+                pass
+        assert len(set(started))==7 and not w.locks
         print('PASS',len(w.routes),'boards, admin, RSS, API, history, sitemap')
 
 asyncio.run(check())

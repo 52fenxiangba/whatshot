@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/../更新"
-docker compose down
-echo '首版已停止，保留数据卷与 .env。重启请在更新目录执行 bash install.sh。'
+cd "$(dirname "$0")"
+if [[ ! -f .env ]]; then
+  cp ../更新/.env .env
+  chmod 600 .env
+fi
+bash install.sh
+echo '已切回包内上一版，保留数据库。'

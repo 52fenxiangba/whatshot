@@ -2,7 +2,25 @@ const $=s=>document.querySelector(s)
 const theme=()=>document.documentElement.classList.toggle("dark",localStorage.theme==="dark")
 theme()
 $("#theme").onclick=()=>{localStorage.theme=localStorage.theme==="dark"?"light":"dark";theme();draw()}
-$("#menu").onclick=()=>$("header").classList.toggle("open")
+function menu(open){
+ $("header").classList.toggle("open",open)
+ $("#menu").setAttribute("aria-expanded",String(open))
+}
+$("#menu").onclick=()=>menu(!$("header").classList.contains("open"))
+document.addEventListener("keydown",e=>{if(e.key==="Escape")menu(false)})
+document.addEventListener("click",e=>{if(!e.target.closest("header"))menu(false)})
+if($("#boardFilter")){
+ const links=document.querySelectorAll("details .links a")
+ $("#boardFilter").oninput=e=>{
+  const term=e.target.value.trim().toLowerCase()
+  let n=0
+  for(const link of links){
+   link.hidden=!link.textContent.toLowerCase().includes(term)
+   if(!link.hidden)n++
+  }
+  $("#boardCount").textContent="　"+n+" 个榜单"
+ }
+}
 function tick(){
  const now=new Date()
  $("time").textContent=(innerWidth>960?now.toLocaleDateString("sv-SE")+"\n":"")+now.toTimeString().slice(0,8)
@@ -32,12 +50,30 @@ if($("#source")){
  select.value=new URLSearchParams(location.search).get("edit")||""
  if(select.selectedIndex<0)select.selectedIndex=0
  choose();select.onchange=choose
- $("#filter").oninput=e=>{
-  const term=e.target.value.toLowerCase()
-  for(const o of select.options)o.hidden=!!o.value&&!o.text.toLowerCase().includes(term)
-  select.selectedIndex=term?[...select.options].findIndex(o=>o.value&&!o.hidden):0
+ let state=""
+ function filter(){
+  const term=$("#filter").value.trim().toLowerCase()
+  for(const o of select.options){
+   if(!o.value)continue
+   if(!o.dataset.state){
+    const x=JSON.parse(o.dataset.source)
+    o.dataset.state=!x.enabled?"disabled":x.error?"failed":x.attempt?"success":"pending"
+   }
+   o.hidden=!o.text.toLowerCase().includes(term)||!!state&&state!==o.dataset.state
+  }
+  select.selectedIndex=term||state?[...select.options].findIndex(o=>o.value&&!o.hidden):0
   if(select.selectedIndex<0)select.selectedIndex=0
   choose()
+ }
+ $("#filter").oninput=filter
+ for(const btn of document.querySelectorAll(".health button")){
+  btn.onclick=()=>{
+   state=state===btn.dataset.state?"":btn.dataset.state
+   for(const b of document.querySelectorAll(".health button"))b.setAttribute("aria-pressed",String(b.dataset.state===state))
+   $("#filter").value=""
+   filter()
+   $("#filter").focus()
+  }
  }
 }
 function draw(){

@@ -9,6 +9,7 @@ from xml.sax.saxutils import escape
 import httpx
 from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.responses import HTMLResponse, Response, RedirectResponse
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBasic
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -34,6 +35,10 @@ pragma journal_mode=WAL;
 create table if not exists sources(id text primary key,name text,section text,cat text,pos int,enabled int,url text,attempt int default 0,error text default '');
 create table if not exists history(id text,ts int,items text,primary key(id,ts));
 create index if not exists recent on history(ts);
+create table if not exists headlines(
+    id text, rank integer, ts integer, uid text, title text, folded text,
+    primary key(id,rank)
+) without rowid;
 create table if not exists settings(k text primary key,v text);
 """)
 nav = {'':'首页','events':'热点','boards':'热榜','flash':'快讯','social':'社媒','gold':'金价'}
@@ -93,6 +98,23 @@ async def rss_input(url):
                     raise ValueError('RSS 过大')
     return [x.model_dump(mode='json') for x in parse_feed(data.decode('utf8'),limit=50)]
 
+def index_titles(key,ts,items):
+    db.execute('delete from headlines where id=?',(key,))
+    db.executemany('insert into headlines values(?,?,?,?,?,?)',(
+        (key,i,ts,x['uid'],x['title'],x['title'].casefold())
+        for i,x in enumerate(items,1)
+    ))
+
+def sync_titles():
+    # Also repair the index after running an older release on the same volume.
+    with db:
+        for r in rows('''select id,
+            (select max(ts) from history where id=s.id) latest,
+            (select ts from headlines where id=s.id and rank=1) indexed_ts
+            from sources s'''):
+            if r['latest']!=r['indexed_ts']:
+                index_titles(r['id'],r['latest'],snapshot(r)['entries'])
+
 locks=set()
 async def collect(s):
     key=s['id']
@@ -115,6 +137,7 @@ async def collect(s):
             x['text']=(x.get('desc') or x.get('content') or '')[:1200]
         now=int(time.time())
         with db:
+            index_titles(key,now,items)
             db.execute('insert or replace into history values(?,?,?)',(key,now,zlib.compress(json.dumps(items,ensure_ascii=False).encode(),3)))
             db.execute('update sources set attempt=?,error="" where id=?',(now,key))
     except Exception as e:
@@ -125,19 +148,26 @@ async def collect(s):
 
 async def scheduler():
     cleanup=0
-    while True:
-        if time.time()>cleanup:
-            with db:
-                db.execute('delete from history where ts<?',int(time.time())-2592000)
-            cleanup=time.time()+3600
-        interval=int(settings().get('interval',1800))
-        due=rows('select * from sources where enabled=1 and attempt<? order by attempt,pos,id limit 4',int(time.time())-interval)
-        if due:
-            await asyncio.gather(*(collect(s) for s in due))
-        await asyncio.sleep(3 if due else 30)
+    # Refill free slots without waiting for a slow source to finish.
+    async with asyncio.TaskGroup() as workers:
+        while True:
+            now=int(time.time())
+            if now>=cleanup:
+                with db:
+                    db.execute('delete from headlines where ts<?',(now-2592000,))
+                    db.execute('delete from history where ts<?',(now-2592000,))
+                cleanup=now+3600
+            interval=int(settings().get('interval',1800))
+            free=max(0,4-len(locks))
+            due=rows('select * from sources where enabled=1 and attempt<? order by attempt,pos,id limit 4',now-interval)
+            pending=[s for s in due if s['id'] not in locks]
+            for source in pending[:free]:
+                workers.create_task(collect(source))
+            await asyncio.sleep(3 if due or locks else 30)
 
 @asynccontextmanager
 async def lifespan(app):
+    sync_titles()
     task=asyncio.create_task(scheduler()) if os.getenv('COLLECT','1')=='1' else None
     yield
     if task:
@@ -149,6 +179,7 @@ async def lifespan(app):
 
 public_cache={}
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app.add_middleware(GZipMiddleware,minimum_size=1200,compresslevel=4)
 app.mount('/static',StaticFiles(directory=root/'static'))
 def stamp(t,fmt='%m-%d %H:%M'):
     return datetime.fromtimestamp(t).strftime(fmt) if t else '等待采集'
@@ -175,7 +206,7 @@ async def board(request:Request,key:str,uid:str='',ts:int=0):
     if not uid and not s['attempt'] and os.getenv('COLLECT','1')=='1' and len(locks)<8:
         await collect(s)
     b=snapshot(s,ts)
-    dates=rows('select ts from history where id=? order by ts desc limit 1500',key)
+    dates=[] if uid else rows('select ts from history where id=? order by ts desc limit 1500',key)
     item=None
     points=[]
     if uid:
@@ -206,12 +237,32 @@ async def export(request:Request,key:str):
         e.guid(x['uid'],permalink=False)
     return Response(f.rss_str(),media_type='application/rss+xml')
 
+def xml_links(paths,index=False):
+    root_tag,tag=('sitemapindex','sitemap') if index else ('urlset','url')
+    body=''.join(f'<{tag}><loc>{escape(base+quote(p))}</loc></{tag}>' for p in paths)
+    return Response(f'<{root_tag} xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{body}</{root_tag}>',media_type='application/xml')
+
+def sitemap_paths():
+    return ['/'+n for n in (*nav,'ai-timeline','developers')]+['/board/'+s['id'] for s in sources()]
+
 @app.get('/sitemap.xml')
 async def sitemap():
-    paths=['/'+n for n in nav]+['/board/'+s['id'] for s in sources()]
-    for r in db.execute('select h.* from history h join sources s on h.id=s.id where enabled=1 and h.ts=(select max(ts) from history where id=h.id) order by pos limit 700'):
-        paths.extend('/item/'+r['id']+'/'+x['uid'] for x in unpack(r['items']))
-    return Response('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+''.join('<url><loc>'+escape(base+quote(p))+'</loc></url>' for p in paths)+'</urlset>',media_type='application/xml')
+    n=db.execute('select count(*) from headlines join sources using(id) where enabled=1').fetchone()[0]
+    return xml_links(['/sitemap/boards.xml']+[f'/sitemap/{i}.xml' for i in range(1,(n+9999)//10000+1)],True)
+
+@app.get('/sitemap/boards.xml')
+async def boards_map():
+    return xml_links(sitemap_paths())
+
+@app.get('/sitemap/{number}.xml')
+async def items_map(number:int):
+    if not 1<=number<=100000:
+        raise HTTPException(404)
+    result=rows('''select h.id,h.uid from headlines h join sources using(id)
+        where enabled=1 order by h.id,h.rank limit 10000 offset ?''',(number-1)*10000)
+    if not result:
+        raise HTTPException(404)
+    return xml_links(['/item/'+r['id']+'/'+r['uid'] for r in result])
 
 @app.get('/robots.txt')
 async def robots():
@@ -226,7 +277,11 @@ def auth(user=Depends(HTTPBasic())):
 @app.api_route('/admin',methods=['GET','POST'],dependencies=[Depends(auth)])
 async def admin(request:Request):
     if request.method=='GET':
-        return render(request,'站点管理','admin',cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
+        counts=rows('''select count(*) total,sum(enabled=0) disabled,
+            sum(enabled=1 and attempt=0) pending,
+            sum(enabled=1 and error!='') failed,
+            sum(enabled=1 and attempt>0 and error='') success from sources''')[0]
+        return render(request,'站点管理','admin',counts=counts,cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
     f=await request.form()
     if f.get('csrf')!=csrf:
         raise HTTPException(403)
@@ -293,29 +348,44 @@ def index_candidates(grams,buckets):
 
 @app.get('/')
 @app.get('/{section}')
-async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:int=0,days:int=7):
+async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:int=0,days:int=7,scope:str='',result:int=1):
     section={'news':'boards','newsflash':'flash'}.get(section,section)
     if section not in nav and section not in ('search','saved','ai-timeline','developers'):
         raise HTTPException(404)
     cache_key=request.url.path
     cacheable=not request.url.query and section in ('','events','gold','ai-timeline')
     if cacheable and cache_key in public_cache and public_cache[cache_key][0]>time.monotonic():
-        return public_cache[cache_key][1]
+        return HTMLResponse(public_cache[cache_key][1],headers=public_cache[cache_key][2])
     catalog=sources()
     stats=[(len({s['id'].split('~')[0] for s in catalog}),'个来源'),(len(catalog),'个榜单'),(len({s['id'].split('~')[0] for s in catalog if s['section']=='flash'}),'个快讯来源'),(sum(bool(s['attempt'] and not s['error']) for s in catalog),'个榜单采集成功')]
     group=[s for s in catalog if s['section']==section]
     cats=list(dict.fromkeys(s['cat'] for s in group))
     if cat:
         group=[s for s in group if s['cat']==cat]
+    hits=[]
+    q=q.strip()[:80]
+    result=max(1,min(result,10000))
+    if scope not in ('boards','flash','social','gold'):
+        scope=''
     if section=='search':
-        group=[s for s in catalog if q.lower() in (s['name']+' '+s['id']).lower()]
+        group=[s for s in catalog if (not scope or s['section']==scope)
+               and q.casefold() in (s['name']+' '+s['id']+' '+s['cat']).casefold()]
+        if q:
+            hits=rows('''select h.id,h.uid,h.title,h.rank,h.ts,s.name
+                from headlines h join sources s using(id)
+                where s.enabled=1 and (?='' or s.section=?) and instr(h.folded,?)>0
+                order by h.ts desc,h.rank,h.id limit 21 offset ?''',
+                scope,scope,q.casefold(),(result-1)*20)
     page=max(1,page)
     cards=[snapshot(s) for s in group[(page-1)*8:page*8]]
     if not section:
         cards=[]
         for s in catalog:
             if s['section']=='boards' and s['attempt'] and not s['error']:
-                cards.append(snapshot(s))
+                current=snapshot(s)
+                if not current['entries']:
+                    continue
+                cards.append(current)
                 if len(cards)==16:
                     break
     hot=events(catalog,ai) if section in ('events','') else []
@@ -337,6 +407,8 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
             if not target:
                 continue
             prices.append(dict(target,brand=b['name'],key=b['id'],ts=b['ts']))
+            if not section:
+                continue
             for r in db.execute("select max(ts),items from history where id=? and ts>? group by date(ts,'unixepoch','localtime')",(b['id'],int(time.time())-86400*(30 if days==30 else 7))):
                 for x in unpack(r[1]):
                     if x['uid']==target['uid'] and x.get('sellPrice'):
@@ -351,7 +423,7 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
                 briefs.append(snapshot(s))
                 if len(briefs)>=4:
                     break
-    response=render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,cards=cards,briefs=briefs,prices=prices,trend=trend,stats=stats,group=group,cats=cats,cat=cat,q=q,page=page,ai=ai,hot=hot,releases=releases,cfg=settings())
+    response=render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope,result=result,cards=cards,briefs=briefs,prices=prices,trend=trend,stats=stats,group=group,cats=cats,cat=cat,q=q,page=page,ai=ai,hot=hot,releases=releases,cfg=settings())
     if cacheable:
-        public_cache[cache_key]=(time.monotonic()+12,response)
+        public_cache[cache_key]=(time.monotonic()+12,response.body,dict(response.headers))
     return response
