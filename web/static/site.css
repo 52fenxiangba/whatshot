@@ -28,3 +28,21 @@ details[open] .links{max-height:350px}
 nav aside{max-height:70vh;overflow:auto}
 @media(max-width:960px){.mobilelink{display:block!important}.open nav{box-shadow:0 18px 30px #0001}.open nav i{display:none}}
 @media(max-width:600px){.lookup input{flex-basis:100%}.lookup select{flex:1}.health{grid-template-columns:1fr 1fr}.match{gap:12px;font-size:15px}.strip{clear:both}.strip:empty{display:none}details:not([open]){float:none}.links{max-width:100%}.links a{overflow-wrap:anywhere}.boards main>.links:first-child{margin-top:0}}
+
+.archive,.chartTools,.summary,.records a{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.archive{padding:16px 20px;border-radius:16px;background:var(--card);margin-bottom:15px;border:1px solid var(--line)}
+.archive small{margin-left:auto;font-size:13px}
+.row .move{display:inline-block;margin-left:9px;padding:1px 7px;border-radius:6px;background:var(--bg);font-size:12px}
+.move.up{color:#e5486f}.move.down{color:var(--accent)}.move.fresh{color:#b76a00}
+.summary{background:var(--bg);padding:20px;border-radius:14px;margin:26px 0;color:var(--mut);font-size:14px}
+.summary>div{flex:1;min-width:128px}
+.summary strong{display:block;color:var(--fg);margin-top:6px;font-size:20px}
+.chartTools button{border-radius:20px;padding:7px 12px}
+.chartTools button[aria-pressed=true]{background:var(--accent);color:white}
+.chartTools select{margin-left:auto}
+.detail canvas{touch-action:pan-y;cursor:crosshair;height:250px}
+#reading{display:block;text-align:center;padding:11px;background:var(--bg);border-radius:10px;font-variant-numeric:tabular-nums}
+.records{max-height:480px;overflow:auto}
+.records a{padding:15px 2px;border-top:1px solid var(--line);justify-content:space-between}
+.records time{color:var(--mut);font-size:14px;letter-spacing:0}
+@media(max-width:600px){.archive{padding:12px;gap:10px}.archive strong,.archive small{width:100%}.summary{padding:12px;gap:16px 6px;display:grid;grid-template-columns:1fr 1fr}.summary strong{font-size:16px}.summary>div{min-width:0}.chartTools{gap:4px;margin-bottom:12px}.chartTools h2{width:100%;margin:6px 0}.chartTools select{padding:7px}.records a{gap:6px;font-size:13px}.records time{font-size:12px}}

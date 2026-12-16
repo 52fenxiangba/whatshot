@@ -39,7 +39,7 @@ if($("#saved")){
  }
  if(!$("#saved").children.length)$("#saved").textContent="点击榜单旁的 ☆ 即可收藏，收藏保存在当前浏览器。"
 }
-if($("#history"))$("#history").onchange=e=>location.search="?ts="+e.target.value
+for(const field of document.querySelectorAll("#day,#history"))field.onchange=e=>location.search="?ts="+e.target.value
 if($("#source")){
  const select=$("#source"),fields=$("#edit").elements
  function choose(){
@@ -76,23 +76,78 @@ if($("#source")){
   }
  }
 }
+const chart=$("canvas")
+const all=chart?JSON.parse(chart.dataset.points):[]
+const detail=!!$("#range")
+let series=Number($('[data-series][aria-pressed="true"]')?.dataset.series||1)
+let visible=[],positions=[],active=-1
+function label(t){
+ if(typeof t==="string")return t.slice(5)
+ const d=new Date(t*1000+8*3600000).toISOString()
+ return d.slice(5,10)+" "+d.slice(11,16)
+}
 function draw(){
- const c=$("canvas")
- if(!c)return
- const data=JSON.parse(c.dataset.points),v=data.map(x=>x[1]),lo=Math.min(...v),hi=Math.max(...v)
- const w=c.clientWidth,h=c.clientHeight,d=devicePixelRatio
- c.width=w*d;c.height=h*d
- const ctx=c.getContext("2d");ctx.scale(d,d);ctx.font="12px system-ui";ctx.fillStyle="#8995a3"
- for(let i=0;i<=4;i++){
-  const y=16+i*40;ctx.fillText((hi-(hi-lo)*i/4).toFixed(1),0,y+4)
-  ctx.fillRect(75,y,w-85,.4)
+ if(!chart)return
+ const w=chart.clientWidth,h=chart.clientHeight,d=devicePixelRatio
+ chart.width=w*d;chart.height=h*d
+ const ctx=chart.getContext("2d")
+ ctx.scale(d,d)
+ ctx.font="12px system-ui"
+ const days=Number($("#range")?.value||0)
+ const cutoff=Date.now()/1000-days*86400
+ visible=all.filter(p=>(!days||p[0]>=cutoff)&&Number.isFinite(p[series]))
+ const output=$("#reading")
+ if(!visible.length){
+  if(output)output.textContent="该时段暂无记录"
+  return
  }
- ctx.strokeStyle=ctx.fillStyle="#09a6aa";ctx.lineWidth=2;ctx.beginPath()
- data.forEach(([ts,n],i)=>{
-  const x=80+i*(w-95)/Math.max(1,v.length-1),y=16+(hi-n)*160/(hi-lo||1)
-  ctx.lineTo(x,y);ctx.fillRect(x-2,y-2,4,4)
- })
- ctx.stroke();ctx.fillText(data.length===1?"已记录 1 次，等待下次采集":"早 → 晚 · 共 "+data.length+" 次采集",78,h-6)
+ const v=visible.map(p=>p[series]),lo=Math.min(...v),hi=Math.max(...v)
+ const times=visible.map(p=>typeof p[0]==="number"?p[0]:Date.parse(p[0]))
+ const span=times.at(-1)-times[0]
+ const steps=hi===lo?0:series===2?Math.min(4,hi-lo):4
+ const top=18,bottom=h-32,left=76,right=w-12
+ const y=n=>hi===lo?(bottom+top)/2:top+(bottom-top)*(series===2?n-lo:hi-n)/(hi-lo)
+ const ink=getComputedStyle(document.documentElement).getPropertyValue("--mut")
+ for(let i=0;i<=steps;i++){
+  const value=lo+(hi-lo)*i/(steps||1)
+  const n=series===2?Math.round(value):value
+  ctx.fillStyle=ink
+  ctx.fillText(series===2?"第 "+n+" 名":String(+n.toFixed(2)),1,y(n)+4)
+  ctx.globalAlpha=.23;ctx.fillRect(left,y(n),right-left,1);ctx.globalAlpha=1
+ }
+ ctx.fillText(label(visible[0][0]),left,h-6)
+ if(span&&right-left>160){
+  ctx.textAlign="right";ctx.fillText(label(visible.at(-1)[0]),right,h-6)
+ }
+ positions=times.map(t=>span?left+(t-times[0])/span*(right-left):(left+right)/2)
+ ctx.strokeStyle=ctx.fillStyle=detail?"#079da5":"#b87d0a"
+ ctx.lineWidth=2.2;ctx.beginPath()
+ positions.forEach((x,i)=>ctx.lineTo(x,y(v[i])))
+ ctx.stroke()
+ if(v.length<60)positions.forEach((x,i)=>{ctx.beginPath();ctx.arc(x,y(v[i]),3,0,2*Math.PI);ctx.fill()})
+ const j=active<0?visible.length-1:Math.min(active,visible.length-1)
+ ctx.beginPath();ctx.arc(positions[j],y(v[j]),5,0,2*Math.PI);ctx.fill()
+ if(output)output.textContent=label(visible[j][0])+"　"+(series===2?"第 "+v[j]+" 名":chart.dataset.unit+" "+v[j].toLocaleString("zh-CN"))+(v.length===1?" · 仅一次记录":"")
+}
+if(detail){
+ for(const btn of document.querySelectorAll("[data-series]"))btn.onclick=()=>{
+  series=Number(btn.dataset.series)
+  for(const other of document.querySelectorAll("[data-series]"))other.setAttribute("aria-pressed",String(btn===other))
+  active=-1;draw()
+ }
+ $("#range").onchange=()=>{active=-1;draw()}
+ chart.onpointerdown=chart.onpointermove=e=>{
+  if(!visible.length)return
+  const x=e.clientX-chart.getBoundingClientRect().left
+  const next=positions.reduce((j,n,i)=>Math.abs(x-n)<Math.abs(x-positions[j])?i:j,0)
+  if(active!==next){active=next;draw()}
+ }
+ chart.onkeydown=e=>{
+  if(!visible.length||!["ArrowLeft","ArrowRight"].includes(e.key))return
+  e.preventDefault()
+  active=Math.max(0,Math.min(visible.length-1,(active<0?visible.length-1:active)+(e.key==="ArrowLeft"?-1:1)))
+  draw()
+ }
 }
 draw();window.addEventListener("resize",draw)
 if($(".home .lead")&&!$(".home .tape a"))setTimeout(()=>location.reload(),15000)

@@ -37,6 +37,19 @@ async def check():
         assert '20, 1]' in (await c.get(item)).text
         assert '42, 1]' in (await c.get(item)).text
         assert (await c.get('/api/'+s['id'])).json()['data'][0]['hot']==42
+        before=b['ts']-86400
+        old=[dict(b['entries'][0],hot=0)]
+        w.db.execute('insert into history values(?,?,?)',(s['id'],before,json.dumps(old)))
+        path='/board/'+s['id']
+        assert '0, 1]' in (await c.get(item)).text
+        assert '回到最新' in (await c.get(path+'?ts='+str(before))).text
+        assert (await c.get(path+'?ts='+str(before+1))).status_code==404
+        assert (await c.get(path+'?ts=-1')).status_code==400
+        old.insert(0,dict(old[0],uid='a'*20,title='新话题'))
+        w.db.execute('update history set items=? where id=? and ts=?',(json.dumps(old),s['id'],b['ts']-60))
+        assert '↑ 1' in (await c.get(path)).text
+        prior=(await c.get(path+'?ts='+str(b['ts']-60))).text
+        assert '↓ 1' in prior and '新上榜' in prior
         w.db.execute('delete from headlines')
         w.sync_titles()
         assert item in (await c.get('/search?q=标题&scope=boards')).text

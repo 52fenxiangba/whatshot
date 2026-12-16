@@ -8,7 +8,8 @@
 <header><a class="brand" href="/">{{mark()}}什么火了</a><nav>{% for k,v in nav.items() %}<div><a class="{{'on' if k==section}}" href="/{{ {'boards':'news','flash':'newsflash'}.get(k,k) }}">{{v}}{% if k %}<i>⌄</i>{% endif %}</a>{% if k %}<aside>{% if k=='events' %}<a href="/events">今日热点</a><a href="/events?ai=1">AI 热点</a><a href="/ai-timeline">AI 模型发布</a>{% else %}<a href="/{{ {'boards':'news','flash':'newsflash'}.get(k,k) }}">全部{{v}}</a><a href="/search?scope={{k}}">搜索{{v}}</a>{% if k=='boards' %}{% for c in ['科技','娱乐','财经','游戏','社区','生活'] %}<a href="/news?cat={{c}}">{{c}}</a>{% endfor %}{% endif %}{% endif %}</aside>{% endif %}</div>{% endfor %}<div class="mobilelink"><a href="/ai-timeline">AI 发布</a></div><div class="mobilelink"><a href="/developers">开发者</a></div><div class="mobilelink"><a href="/saved">收藏</a></div></nav>
 <div class="tools"><a href="/search" aria-label="搜索"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></a><a class="desktop" href="/saved" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-5-6 5Z"/></svg></a><button id="theme" aria-label="切换明暗">☼</button><time></time><a class="desktop profile" href="/saved" aria-label="我的收藏"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></svg></a><button id="menu" aria-expanded="false" aria-label="菜单">☰</button></div></header>
 <main>
-{% macro row(b,x,i) %}<a class="row" href="/item/{{b.id}}/{{x.uid}}"><b>{{stamp(x.timestamp/1000,'%H:%M') if x.timestamp and b.section in ['flash','social'] else '%02d'|format(i)}}</b><div>{{x.title}}{% if x.text %}<small>{{x.text}}</small>{% endif %}</div><span>{{(x.sellPrice|string+' 元/克') if x.sellPrice else x.hot or ''}}</span></a>{% endmacro %}
+{% macro row(b,x,i) %}<a class="row" href="/item/{{b.id}}/{{x.uid}}"><b>{{stamp(x.timestamp/1000,'%H:%M') if x.timestamp and b.section in ['flash','social'] else '%02d'|format(i)}}</b><div>{{x.title}}{% if x.delta is defined %}
+{% if x.delta is none %}<span class="move fresh">新上榜</span>{% elif x.delta>0 %}<span class="move up">↑ {{x.delta}}</span>{% elif x.delta<0 %}<span class="move down">↓ {{ x.delta|abs }}</span>{% else %}<span class="move">持平</span>{% endif %}{% endif %}{% if x.text %}<small>{{x.text}}</small>{% endif %}</div><span>{{(x.sellPrice|string+' 元/克') if x.sellPrice else (x.hot if x.hot is defined and x.hot is not none else '')}}</span></a>{% endmacro %}
 {% macro card(b,full=false) %}<article><h3><em>{{b.name[0]}}</em><a href="/board/{{b.id}}">{{b.name}}<small>{{stamp(b.ts)}}{% if b.error %} · 刷新失败{% endif %}</small></a><button data-fav="{{b.id}}" data-name="{{b.name}}" aria-label="收藏榜单">☆</button></h3>
 <div class="{{'scroll' if not full}}">{% for x in b.entries %}{{ row(b,x,loop.index) }}{% else %}<p>{{'暂时无法获取，请稍后再试' if b.error else '等待定时采集'}} · <a href="/board/{{b.id}}">打开榜单 →</a></p>{% endfor %}</div>
 <footer>共 {{b.entries|length}} 条 <a href="/board/{{b.id}}">查看完整榜单 →</a></footer></article>{% endmacro %}
@@ -37,9 +38,31 @@
 <form id="edit" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id"><label>名称<input name="name" required></label><label>栏目<select name="section">{% for k in ['boards','flash','social','gold'] %}<option value="{{k}}">{{nav[k]}}</option>{% endfor %}</select></label><label>分类<input name="cat" required value="综合"></label><label>排序值（小的优先）<input type="number" name="pos" value="10" required></label><label>新增订阅地址<input name="url" type="url" placeholder="https://"></label><label><input type="checkbox" name="enabled" checked> 启用</label><button class="primary">保存来源</button><button name="action" value="refresh">立即采集</button></form></article>
 {% elif item %}
 <article class="detail"><a href="/board/{{board.id}}">{{board.name}} ›</a><h1>{{item.title}}</h1><p>{{item.text}}</p>{% if item.url %}<a class="primary" rel="noopener noreferrer" target="_blank" href="{{item.url}}">查看原文 ↗</a>{% endif %}
-<h2>{{'售价（元/克）' if item.sellPrice else '热度' if item.hot else '排名'}}趋势</h2><canvas data-points="{{points|tojson}}"></canvas>{% for t,v,r in points|reverse %}<footer>{{stamp(t)}} · 第 {{r}} 名 <b>{{v}}</b></footer>{% endfor %}</article>
+{% set unit={'sellPrice':'售价（元/克）','hot':'热度'}.get(metric,'排名') %}
+<div class="summary">
+<div>最近排名<strong>第 {{points[-1][2]}} 名</strong></div>
+<div>最高排名<strong>第 {{best}} 名</strong></div>
+<div>上榜记录<strong>{{points|length}} 次</strong></div>
+<div>最近上榜<strong>{{stamp(points[-1][0])}}</strong></div>
+</div>
+<div class="chartTools"><h2>走势</h2>
+{% if metric %}<button data-series="1" aria-pressed="true">{{unit}}</button>{% endif %}
+<button data-series="2" aria-pressed="{{'false' if metric else 'true'}}">排名</button>
+<select id="range" aria-label="时间范围"><option value="0">全部记录</option><option value="1">最近 24 小时</option><option value="7">最近 7 天</option></select></div>
+<canvas tabindex="0" aria-label="趋势图，可用左右方向键查看数据" data-points="{{points|tojson}}" data-unit="{{unit}}"></canvas>
+<output id="reading" aria-live="polite"></output>
+<h2>上榜记录</h2><p>点击记录可查看当时的完整榜单。</p>
+<div class="records">{% for t,v,r in points|reverse %}<a href="/board/{{board.id}}?ts={{t}}"><time>{{stamp(t,'%m-%d %H:%M:%S')}}</time>第 {{r}} 名 <b>{% if metric %}{{v if v is not none else '—'}}{% endif %} ↗</b></a>{% endfor %}</div></article>
 {% elif board %}
-<div class="links"><a href="/{{section}}">← {{nav[section]}}</a><select id="history" aria-label="历史榜单">{% for d in dates %}<option value="{{d.ts}}" {{'selected' if board.ts==d.ts}}>{{stamp(d.ts)}}</option>{% endfor %}</select><a href="/rss/{{board.id}}">RSS</a><a href="/api/{{board.id}}">JSON</a></div>{{card(board,true)}}
+<div class="links"><a href="/{{section}}">← {{nav[section]}}</a><a href="/rss/{{board.id}}">RSS</a><a href="/api/{{board.id}}">JSON</a></div>
+{% if days %}<section class="archive">
+<strong>历史榜单</strong>
+<select id="day" aria-label="选择日期">{% for day,slots in days.items() %}<option value="{{slots[0]}}" {{'selected' if day==selected}}>{{day}}</option>{% endfor %}</select>
+<select id="history" aria-label="选择时间">{% for t in days[selected] %}<option value="{{t}}" {{'selected' if board.ts==t}}>{{stamp(t,'%H:%M:%S')}}</option>{% endfor %}</select>
+{% if older %}<a href="?ts={{older}}">← 上一期</a>{% endif %}
+{% if newer %}<a href="?ts={{newer}}">下一期 →</a><a class="live" href="/board/{{board.id}}">回到最新</a>{% else %}<span class="live">● 最新一期</span>{% endif %}
+{% if older and section=='boards' %}<small>排名变化与 {{stamp(older)}} 的榜单相比</small>{% endif %}
+</section>{% endif %}{{card(board,true)}}
 {% elif section=='saved' %}<h1>我的收藏</h1><div id="saved" class="links"></div>
 {% elif section=='events' %}<p class="live">● 实时热度</p><h1>{{'AI' if ai else '综合'}}榜</h1><p>根据各平台前十名的标题相似度聚合，按排名积分排序。</p><div class="links"><a href="/events">综合榜</a><a href="?ai=1">AI 榜</a><a href="/ai-timeline">AI 模型发布</a></div>
 <section class="eventslist">{% for x in hot %}<article><b>NO.{{'%02d'|format(loop.index)}}</b><h2><a href="/item/{{x.refs|first}}/{{(x.refs.values()|first)[1]}}">{{x.title}}</a></h2><p>{{x.text[:125]}}</p><footer><div>{% for k,v in x.refs.items() %}<a href="/item/{{k}}/{{v[1]}}">{{v[0]}}　</a>{% endfor %}</div><strong>{{x.score}} 分</strong></footer></article>{% else %}暂无匹配数据{% endfor %}</section>

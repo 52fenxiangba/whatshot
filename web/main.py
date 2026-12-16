@@ -28,7 +28,8 @@ root = Path(__file__).parent
 templates = Environment(loader=FileSystemLoader(root/'templates'), autoescape=select_autoescape())
 base = os.getenv('SITE_URL','http://127.0.0.1:8790').rstrip('/')
 Path('data').mkdir(exist_ok=True)
-db = sqlite3.connect(os.getenv('WEB_DB','data/web.sqlite'))
+database=os.getenv('WEB_DB','data/web.sqlite')
+db = sqlite3.connect(database)
 db.row_factory = sqlite3.Row
 db.executescript("""
 pragma journal_mode=WAL;
@@ -199,26 +200,73 @@ def find(key):
         raise HTTPException(404)
     return result[0]
 
+# Bound concurrent history scans and leave the request loop free for other pages.
+trend_slots=asyncio.Semaphore(2)
+
+def disk_trend(key,uid):
+    connection=sqlite3.connect(Path(database).resolve().as_uri()+'?mode=ro',uri=True)
+    try:
+        return read_trend(connection,key,uid)
+    finally:
+        connection.close()
+
+def read_trend(connection,key,uid):
+    item=None
+    points=[]
+    metric=None
+    # Check the stable ASCII identifier before decoding a full 50-item list.
+    for r in connection.execute('select ts,items from history where id=? order by ts desc',(key,)):
+        raw=zlib.decompress(r[1]) if isinstance(r[1],bytes) else r[1].encode()
+        if uid.encode() not in raw:
+            continue
+        for rank,x in enumerate(json.loads(raw),1):
+            if x['uid']==uid:
+                if item is None:
+                    item=x
+                    metric=next((k for k in ('sellPrice','hot') if x.get(k) is not None),None)
+                points.append((r[0],x.get(metric) if metric else rank,rank))
+                break
+    return item,points,metric
+
 @app.get('/board/{key}')
 @app.get('/item/{key}/{uid}')
 async def board(request:Request,key:str,uid:str='',ts:int=0):
     s=find(key)
     if not uid and not s['attempt'] and os.getenv('COLLECT','1')=='1' and len(locks)<8:
         await collect(s)
+    if not 0<=ts<=9999999999:
+        raise HTTPException(400,'时间无效')
     b=snapshot(s,ts)
-    dates=[] if uid else rows('select ts from history where id=? order by ts desc limit 1500',key)
-    item=None
-    points=[]
-    if uid:
-        for r in db.execute('select ts,items from history where id=? order by ts desc limit 1500',(key,)):
-            for rank,x in enumerate(unpack(r[1]),1):
-                if x['uid']==uid:
-                    item=item or x
-                    points.append((r[0],x.get('sellPrice') or x.get('hot') or rank,rank))
-                    break
-        if not item:
-            raise HTTPException(404)
-    return render(request,item['title'] if item else s['name'],s['section'],board=b,dates=dates,item=item,points=points[::-1],cfg=settings())
+    if ts and ts!=b['ts']:
+        raise HTTPException(404,'该快照不存在或已过期')
+    if not uid:
+        times=[r[0] for r in db.execute('select ts from history where id=? order by ts desc',(key,))]
+        days={}
+        for t in times:
+            days.setdefault(stamp(t,'%Y-%m-%d'),[]).append(t)
+        index=times.index(b['ts']) if times else 0
+        older=times[index+1] if index+1<len(times) else None
+        newer=times[index-1] if index else None
+        if older and s['section']=='boards':
+            previous=snapshot(s,older)
+            ranks={x['uid']:i for i,x in enumerate(previous['entries'],1)}
+            for rank,x in enumerate(b['entries'],1):
+                old=ranks.get(x['uid'])
+                x['delta']=old-rank if old else None
+        return render(request,s['name'],s['section'],board=b,days=days,older=older,
+                      newer=newer,selected=stamp(b['ts'],'%Y-%m-%d'),cfg=settings())
+
+    if not re.fullmatch('[a-f0-9]{20}',uid):
+        raise HTTPException(404)
+    if database==':memory:':
+        item,points,metric=read_trend(db,key,uid)
+    else:
+        async with trend_slots:
+            item,points,metric=await asyncio.to_thread(disk_trend,key,uid)
+    if not item:
+        raise HTTPException(404)
+    return render(request,item['title'],s['section'],board=b,item=item,points=points[::-1],
+                  best=min(p[2] for p in points),metric=metric,cfg=settings())
 
 @app.get('/api/{key}')
 @app.get('/rss/{key}')
