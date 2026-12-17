@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 {% set brand=cfg.brand or '什么火了' %}
-<link rel="icon" href="{{cfg.logo or '/static/fire.svg'}}">
+<meta name="theme-color" content="#08999f"><link rel="manifest" href="/static/manifest.json"><link rel="icon" href="{{cfg.logo or '/static/fire.svg'}}">
 <title>{{meta.title}}</title>
 {% if meta.keywords %}<meta name="keywords" content="{{meta.keywords}}">{% endif %}
 <meta name="description" content="{{meta.description}}">
@@ -63,6 +63,8 @@
 <label>敏感词 · 每行一个，最多 100 个<textarea name="blocked" rows="5" maxlength="4000">{{cfg.blocked}}</textarea></label>
 <label>友情链接 · 每行 分类|名称|HTTPS 地址，分类可省略<textarea name="friends" rows="5" placeholder="示例站|https://example.com">{{cfg.friends}}</textarea></label>
 <button class="primary">保存内容设置</button></form>
+<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="ai_now"><button {{'disabled' if not (keys.AI_API_KEY and keys.AI_BASE_URL and keys.AI_MODEL)}}>立即分析一条热点</button></form>
+{% if insights %}<div class="rateList">{% for r in insights %}<form class="memberRow" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="del_insight"><input type="hidden" name="uid" value="{{r.uid}}"><a href="{{'/item/'~r.board_id~'/'~r.uid~'.html' if r.board_id else '#content'}}">{{r.title}}</a><small>{{stamp(r.ts)}}</small><button>删除</button></form>{% endfor %}</div>{% endif %}
 <h3>搜索引擎推送</h3><p>手动提交 {{base}} 首页和最近采集的最多 19 个详情页。接口接收后仍需等待搜索引擎决定是否收录。</p>
 <form method="post" id="push"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="push">
 <button name="engine" value="baidu" {{'disabled' if not keys.BAIDU_TOKEN}}>推送百度</button>
@@ -168,7 +170,7 @@
 <select name="scope" aria-label="搜索栏目"><option value="">全部栏目</option>{% for k in ['boards','flash','social','gold'] %}<option value="{{k}}" {{'selected' if scope==k}}>{{nav[k]}}</option>{% endfor %}</select>
 <button class="primary">搜索</button></form>
 {% if q %}{% if q|length<=32 %}<button class="watchNow" data-word="{{q}}">订阅「{{q}}」</button>{% endif %}<h2>当前在榜内容</h2>
-<article>{% for x in hits[:20] %}<a class="match" href="/item/{{x.id}}/{{x.uid}}.html"><b>{{'%02d'|format(x.rank)}}</b><div>{{x.title}}<small>{{x.name}} · 第 {{x.rank}} 名　{{stamp(x.ts)}} 采集</small></div><span>↗</span></a>
+<article>{% for x in hits[:20] %}<a class="match" href="/item/{{x.id}}/{{x.uid}}.html"><b>{{'%02d'|format(x.rank)}}</b><div>{{highlight(x.title,q)}}<small>{{x.name}} · 第 {{x.rank}} 名　{{stamp(x.ts)}} 采集</small></div><span>↗</span></a>
 {% else %}<p>当前没有匹配的标题。试试缩短关键词，或切换到全部栏目。</p>{% endfor %}</article>
 <div class="links">{% if result>1 %}<a href="?q={{q|urlencode}}&scope={{scope}}&result={{result-1}}">← 上一页内容</a>{% endif %}{% if hits|length>20 %}<a href="?q={{q|urlencode}}&scope={{scope}}&result={{result+1}}">下一页内容 →</a>{% endif %}</div>
 {% else %}<div class="links">{% for word in ['微博','知乎','人工智能','黄金','GitHub'] %}<a href="?q={{word}}">{{word}}</a>{% endfor %}</div>{% endif %}

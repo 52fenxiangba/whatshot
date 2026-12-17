@@ -1,5 +1,7 @@
 """Admin analytics and source configuration transfer."""
+import asyncio
 from datetime import date, timedelta
+import hashlib
 import json
 import os
 import re
@@ -57,6 +59,42 @@ def maintain():
         w.status('optimized','已执行 SQLite optimize')
 
 
+def alert_channels():
+    return dict(webhook=bool(os.getenv('ALERT_WEBHOOK_URL','').strip()),
+                email=bool(os.getenv('ALERT_EMAIL','').strip() and w.members.email_ready()))
+
+async def notify_alerts():
+    alerts=dashboard()['alerts']
+    ch=alert_channels()
+    if not alerts or not (ch['webhook'] or ch['email']):
+        return
+    sig=hashlib.sha256('\n'.join(alerts).encode()).hexdigest()[:16]
+    cfg=w.settings()
+    now_ts=int(time.time())
+    if cfg.get('last_alert_hash')==sig and now_ts-int(cfg.get('last_alert_ts',0))<21600:
+        return
+    text='[WhatsHot 运维告警]\n站点: '+w.base+'\n'+'\n'.join('- '+a for a in alerts)
+    sent=False
+    err=''
+    if ch['webhook']:
+        try:
+            await w.public_post_json(os.getenv('ALERT_WEBHOOK_URL','').strip(),{'msg_type':'text','content':{'text':text},'text':text})
+            sent=True
+        except Exception as exc:
+            err=w.short_error(exc)
+    if ch['email']:
+        try:
+            await asyncio.to_thread(w.members.send,os.getenv('ALERT_EMAIL','').strip(),'WhatsHot 运维告警',text)
+            sent=True
+        except Exception as exc:
+            err=err or type(exc).__name__
+    if sent:
+        with w.db:
+            w.db.executemany('insert or replace into settings values(?,?)',[('last_alert_hash',sig),('last_alert_ts',str(now_ts))])
+        w.status('alert_status','已发送运维告警')
+    elif err:
+        w.status('alert_status','告警发送失败 · '+err)
+
 def collecting():
     return os.getenv('COLLECT','1')=='1' and w.settings().get('schedule','1')=='1'
 
@@ -85,13 +123,15 @@ def dashboard():
             group by label having sum(n)>=3 order by total desc,label limit 10""",days[0]),
         boards=w.rows("""select s.id,s.name,sum(p.n) total from popularity p join sources s on p.label=s.id
             where p.day>=? and p.kind='board' and s.enabled=1 group by s.id order by total desc,s.id limit 10""",days[0]),
+        channels=alert_channels(),
         audit=w.rows('select * from admin_log order by seq desc limit 30'))
 
 
 actions={'metadata':'搜索配置','dead':'导出死链','tasks':'定时任务','export':'导出数据源','import':'导入数据源','settings':'采集与代理',
          'runtime':'运行设置','purge':'清空页面缓存','history':'清理历史','images':'清理图片',
          'seo':'SEO 设置','member':'用户状态','content':'内容设置','push':'搜索推送',
-         'batch':'批量启停','appearance':'网站设置','refresh':'手动采集'}
+         'batch':'批量启停','appearance':'网站设置','refresh':'手动采集',
+         'probe':'连通性检测','ai_now':'手动 AI 分析','del_insight':'删除 AI 解读'}
 
 
 def log(action,code):
@@ -149,7 +189,7 @@ async def handle(f):
             import_sources(json.loads(raw.decode('utf-8-sig')))
         except (ValueError,OverflowError,RecursionError):
             raise HTTPException(400,'导入失败，检查格式、重复 ID 和来源地址。未写入任何变更')
-        w.public_cache.clear()
+        w.clear_caches()
         return RedirectResponse('/admin?imported=1#transfer',303)
     threshold=int(f['threshold'])
     if not 0<=threshold<=100:

@@ -7,7 +7,8 @@
 <label>404 页面提示<input name="missing" maxlength="100" placeholder="这个页面不存在或已过期" value="{{cfg.missing}}"></label>
 <label><span><input type="checkbox" name="maintenance" {{'checked' if cfg.maintenance=='1'}}> 维护模式 · 前台和订阅返回 503，后台和采集继续运行</span></label>
 <button class="primary">保存运行设置</button></form>
-<form method="post">{{controls('purge')}}<button>立即清空页面缓存</button></form></article>
+<form method="post">{{controls('purge')}}<button>立即清空页面缓存</button></form>
+<form method="post">{{controls('probe')}}<button name="target" value="ai">测试 AI 接口</button><button name="target" value="smtp">测试 SMTP</button><button name="target" value="webhook">测试告警 Webhook</button></form><small>{{cfg.probe_status or '点击按钮测试外部服务连通性'}}</small></article>
 <article id="quality"><h3>采集可用率</h3>
 <p>按保留的采集记录计算，最差优先。连续失败三次暂停一小时，探测成功后恢复，也可点击来源手动采集。</p>
 <strong>自动暂停 · {{runtime.paused|length}}</strong>

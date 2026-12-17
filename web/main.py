@@ -15,6 +15,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBasic
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from markupsafe import Markup, escape as html_escape
 from feedgen.feed import FeedGenerator
 from whats_hot_api.registry import discover_and_register_routes, fetch_service
 from whats_hot_api.fetch import FetchRequest, CachePolicy
@@ -121,7 +122,7 @@ def safe(url):
     except ValueError:
         return False
 
-async def public_bytes(url):
+async def resolve_public(url):
     u=urlsplit(url)
     if not safe(url) or u.scheme!='https' or u.port not in (None,443):
         raise ValueError('只允许 HTTPS')
@@ -137,6 +138,10 @@ async def public_bytes(url):
     if not addrs:
         raise ValueError('无法解析地址')
     addr=next((ip for ver,ip in addrs if ver==4),addrs[0][1])
+    return host,addr
+
+async def public_bytes(url):
+    host,addr=await resolve_public(url)
     async with httpx.AsyncClient(trust_env=False,timeout=8) as client:
         async with client.stream('GET',httpx.URL(url).copy_with(host=addr),headers={'Host':host,'Accept-Encoding':'identity'},extensions={'sni_hostname':host}) as r:
             r.raise_for_status()
@@ -146,6 +151,13 @@ async def public_bytes(url):
                 if len(data)>2000000:
                     raise ValueError('响应过大')
     return bytes(data)
+
+async def public_post_json(url,payload):
+    host,addr=await resolve_public(url)
+    async with httpx.AsyncClient(trust_env=False,timeout=8) as client:
+        r=await client.post(httpx.URL(url).copy_with(host=addr),headers={'Host':host},json=payload,extensions={'sni_hostname':host})
+        r.raise_for_status()
+        return r.status_code
 
 async def rss_input(url):
     data=await public_bytes(url)
@@ -188,6 +200,13 @@ def record(key,now,start,total,error=''):
         db.execute('delete from pauses where id=?',(key,))
         db.execute('delete from retries where id=?',(key,))
 
+def short_error(exc):
+    if isinstance(exc,httpx.HTTPStatusError):
+        return f'HTTP {exc.response.status_code}'
+    if isinstance(exc,httpx.ProxyError):
+        return 'ProxyError'
+    return type(exc).__name__
+
 locks=set()
 async def collect(s):
     key=s['id']
@@ -219,10 +238,11 @@ async def collect(s):
             db.execute('insert or replace into history values(?,?,?)',(key,now,zlib.compress(json.dumps(items,ensure_ascii=False).encode(),3)))
             db.execute('update sources set attempt=?,error="" where id=?',(now,key))
     except Exception as e:
+        err=short_error(e)
         with db:
             now=int(time.time())
-            record(key,now,start,0,type(e).__name__)
-            db.execute('update sources set attempt=?,error=? where id=?',(now,type(e).__name__,key))
+            record(key,now,start,0,err)
+            db.execute('update sources set attempt=?,error=? where id=?',(now,err,key))
     finally:
         locks.discard(key)
 
@@ -277,6 +297,38 @@ async def lifespan(app):
     await cache.close()
 
 public_cache={}
+_mem_cache={}
+def clear_caches():
+    public_cache.clear()
+    _mem_cache.clear()
+def data_fingerprint():
+    h=db.execute('select coalesce(max(ts),0),count(*) from headlines').fetchone()
+    s=db.execute('select coalesce(sum(enabled),0),coalesce(max(attempt),0) from sources').fetchone()
+    return (h[0],h[1],s[0],s[1],blocked)
+def cached(key,builder,extra=None):
+    full_key=(key,data_fingerprint(),extra)
+    hit=_mem_cache.get(full_key)
+    now_mono=time.monotonic()
+    if hit and hit[0]>now_mono:
+        return hit[1]
+    val=builder()
+    if len(_mem_cache)>=32:
+        _mem_cache.clear()
+    _mem_cache[full_key]=(now_mono+max(ops.ttl,15),val)
+    return val
+def split_terms(q):
+    return [normalize(w) for w in q.strip()[:80].split()[:5] if w.strip()]
+def highlight(text,query):
+    raw=str(text or '')
+    words=sorted({w for w in query.strip()[:80].split()[:5] if w},key=len,reverse=True)
+    if not words:
+        return html_escape(raw)
+    pat=re.compile('('+'|'.join(re.escape(w) for w in words)+')',re.I)
+    out=[]
+    for i,part in enumerate(pat.split(raw)):
+        if part:
+            out.append(f'<mark>{html_escape(part)}</mark>' if i%2 else str(html_escape(part)))
+    return Markup(''.join(out))
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 app.add_middleware(GZipMiddleware,minimum_size=1200,compresslevel=4)
 app.mount('/static',StaticFiles(directory=root/'static'))
@@ -293,7 +345,7 @@ def hotfmt(v):
         return str(int(v) if isinstance(v,float) and v.is_integer() else v)
     return str(v)
 assets={name:hashlib.sha256((root/'static'/name).read_bytes()).hexdigest()[:8] for name in ('site.css','site.js','discover.js')}
-templates.globals.update(modules=modules,icons=icons,layout=layout,stamp=stamp,hotfmt=hotfmt,assets=assets,nav=nav,base=base)
+templates.globals.update(modules=modules,icons=icons,layout=layout,stamp=stamp,hotfmt=hotfmt,highlight=highlight,assets=assets,nav=nav,base=base)
 
 def render(req,title,section='',**ctx):
     ctx['friends']={}
@@ -506,7 +558,9 @@ async def admin(request:Request):
             db.execute('pragma page_size').fetchone()[0]/2**20,1),
             retry=db.execute('select count(*) from retries join sources using(id) where enabled=1 and next_ts>0').fetchone()[0],
             auto=center.collecting())
-        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),counts=counts,seo_stats=seo.dashboard(),ops=members.dashboard(request.query_params.get('user','')[:24]),imported=request.query_params.get("imported")=="1",center=center.dashboard(),runtime=ops.dashboard(),cfg={'proxy':ops.original,**settings()},catalog=sources(True),csrf=csrf)
+        insights=rows('''select i.uid,i.ts,coalesce(max(h.title),'历史条目') title,coalesce(max(h.id),'') board_id
+            from insights i left join headlines h on h.uid=i.uid group by i.uid order by i.ts desc limit 20''')
+        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),insights=insights,counts=counts,seo_stats=seo.dashboard(),ops=members.dashboard(request.query_params.get('user','')[:24]),imported=request.query_params.get("imported")=="1",center=center.dashboard(),runtime=ops.dashboard(),cfg={'proxy':ops.original,**settings()},catalog=sources(True),csrf=csrf)
     async with request.form() as f:
         if not hmac.compare_digest(str(f.get('csrf','')),csrf):
             raise HTTPException(403)
@@ -532,9 +586,23 @@ async def admin_action(f):
             return await center.handle(f)
         if f.get('action') in ('runtime','purge','history','images'):
             return await ops.handle(f)
+        if f.get('action')=='probe':
+            return await ops.probe(f.get('target',''))
+        if f.get('action')=='ai_now':
+            await ai_once()
+            clear_caches()
+            return RedirectResponse('/admin#content',303)
+        if f.get('action')=='del_insight':
+            uid=f.get('uid','')
+            if not re.fullmatch('[a-f0-9]{20}',uid):
+                raise ValueError
+            with db:
+                db.execute('delete from insights where uid=?',(uid,))
+            clear_caches()
+            return RedirectResponse('/admin#content',303)
         if f.get('action')=='seo':
             seo.save(f)
-            public_cache.clear()
+            clear_caches()
             return RedirectResponse('/admin#seo',303)
         if f.get('action')=='member':
             members.toggle(int(f['mid']),f['enabled'])
@@ -654,18 +722,20 @@ async def admin_action(f):
                         db.execute('insert or replace into preferences values(?,?,?)',(key,seconds,int('pinned' in f)))
     except (ValueError,KeyError,TypeError,OverflowError):
         raise HTTPException(400,'请检查表单、R2 和推送凭据，链接须符合地址要求，独立间隔为 0 或 300 至 86400 秒，敏感词最多 100 个')
-    public_cache.clear()
+    clear_caches()
     if f.get('action') in ('content','push'):
         return RedirectResponse('/admin#content',303)
     return RedirectResponse('/admin?edit='+quote(f.get('id','')),303)
 
-def events(catalog,ai,cross=False):
+_EVENT_NOISE_RE=re.compile(r'最新消息|官方回应|最新回应|刚刚|突发|热搜|曝光|视频|来了|重磅|热议')
+
+def _build_events(targets,ai,cross):
     buckets={}
-    targets=[s for s in catalog if s['section'] in ('boards','flash','social') and (s['pos']<200 or s.get('pinned'))]
     for s,b in zip(targets,snapshots(targets)):
         for rank,x in enumerate(b['entries'][:10],1):
             normalized=unicodedata.normalize('NFKC',x['title'][:200]).casefold()
-            title=re.sub(r'\W','',normalized)
+            cleaned=_EVENT_NOISE_RE.sub('',normalized)
+            title=re.sub(r'\W','',cleaned) or re.sub(r'\W','',normalized)
             if not title or (ai and not re.search('人工智能|模型|openai|gpt|claude|gemini|deepseek|大语言|ai智能|anthropic|千问',title)):
                 continue
             grams={title[i:i+2] for i in range(len(title)-1)} or {title}
@@ -675,7 +745,12 @@ def events(catalog,ai,cross=False):
             for candidate in index_candidates(grams,buckets):
                 if numbers and candidate['numbers'] and candidate['numbers']!=numbers:
                     continue
-                score=len(grams&candidate['grams'])/len(grams|candidate['grams'])
+                inter=len(grams&candidate['grams'])
+                score=inter/len(grams|candidate['grams'])
+                min_len=min(len(grams),len(candidate['grams']))
+                subset=inter/min_len if min_len>=3 else 0
+                if subset>=0.75:
+                    score=max(score,0.56+subset*0.2)
                 if score>best:
                     best,match=score,candidate
             if match is None:
@@ -695,6 +770,13 @@ def events(catalog,ai,cross=False):
     if cross:
         unique={k:x for k,x in unique.items() if len(x['platforms'])>=2}
     return sorted(unique.values(),key=lambda a:(a['score'],a['ts']),reverse=True)[:30]
+
+def events(catalog,ai,cross=False):
+    targets=[s for s in catalog if s['section'] in ('boards','flash','social') and (s['pos']<200 or s.get('pinned'))]
+    if snapshot is not _snapshot:
+        return _build_events(targets,ai,cross)
+    extra=(len(catalog),tuple(s['id'] for s in targets[:10]))
+    return cached(('events',bool(ai),bool(cross)),lambda:_build_events(targets,ai,cross),extra=extra)
 
 def index_candidates(grams,buckets):
     seen=set()
@@ -752,19 +834,21 @@ search_tools.install(sys.modules[__name__])
 
 @app.get('/discover/suggest')
 async def suggest(q:str='',scope:str='',boards:bool=False):
-    term=normalize(q.strip()[:80])
-    if not term:
+    q_words=split_terms(q)
+    if not q_words:
         return []
     if scope not in ('boards','flash','social','gold'):
         scope=''
-    matches=rows("""select id,name from sources where enabled=1 and (?='' or section=?)
-        and instr(lower(name||' '||id),?)>0 order by pos,id limit ?""",
-        scope,scope,term,20 if boards else 4)
+    src_cond=' and '.join("instr(lower(name||' '||id),?)>0" for _ in q_words)
+    matches=rows(f"""select id,name from sources where enabled=1 and (?='' or section=?)
+        and {src_cond} order by pos,id limit ?""",
+        scope,scope,*q_words,20 if boards else 4)
     if boards:
         return matches
-    titles=rows("""select title from headlines join sources using(id)
-        where enabled=1 and (?='' or section=?) and instr(folded,?)>0 and length(title)<=80
-        group by title order by min(rank),max(ts) desc limit 6""",scope,scope,term)
+    title_cond=' and '.join('instr(folded,?)>0' for _ in q_words)
+    titles=rows(f"""select title from headlines join sources using(id)
+        where enabled=1 and (?='' or section=?) and {title_cond} and length(title)<=80
+        group by title order by min(rank),max(ts) desc limit 6""",scope,scope,*q_words)
     return list(dict.fromkeys([s['name'] for s in matches]+[x['title'] for x in titles]))
 
 
@@ -836,15 +920,16 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
     if scope not in ('boards','flash','social','gold'):
         scope=''
     if section=='search':
-        q_norm=normalize(q)
+        q_words=split_terms(q)
         group=[s for s in catalog if (not scope or s['section']==scope)
-               and q_norm in normalize(s['name']+' '+s['id']+' '+s['cat'])]
-        if q:
-            hits=rows('''select h.id,h.uid,h.title,h.rank,h.ts,s.name
+               and all(w in normalize(s['name']+' '+s['id']+' '+s['cat']) for w in q_words)]
+        if q_words:
+            title_cond=' and '.join('instr(h.folded,?)>0' for _ in q_words)
+            hits=rows(f'''select h.id,h.uid,h.title,h.rank,h.ts,s.name
                 from headlines h join sources s using(id)
-                where s.enabled=1 and (?='' or s.section=?) and instr(h.folded,?)>0
+                where s.enabled=1 and (?='' or s.section=?) and {title_cond}
                 order by h.ts desc,h.rank,h.id limit 21 offset ?''',
-                scope,scope,q_norm,(result-1)*20)
+                scope,scope,*q_words,(result-1)*20)
     page=max(1,page)
     if section in ('boards','flash','social','gold','search') and group and page>(len(group)+7)//8:
         raise HTTPException(404)

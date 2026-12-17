@@ -1,13 +1,17 @@
 """Single-process collection controls and maintenance tools."""
 import asyncio
 import json
+import os
 import re
+import smtplib
 import sqlite3
+import ssl
 import time
 from html import escape
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.exception_handlers import http_exception_handler
@@ -150,5 +154,48 @@ async def handle(f):
                                 w.db.execute("delete from media_cache where hash=? and coalesce(remote,'')=''",(file.name,))
             except (OSError,sqlite3.Error,ValueError):
                 raise HTTPException(500,'备份或清理失败，请检查磁盘空间和权限')
-    w.public_cache.clear()
+    w.clear_caches()
     return RedirectResponse('/admin#'+('storage' if action in ('history','images') else 'runtime'),303)
+
+def _smtp_ping():
+    with smtplib.SMTP_SSL(os.environ['SMTP_HOST'],int(os.getenv('SMTP_PORT') or 465),
+                          timeout=8,context=ssl.create_default_context()) as smtp:
+        smtp.login(os.environ['SMTP_USER'],os.environ['SMTP_PASSWORD'])
+        smtp.noop()
+
+async def probe(target):
+    if target=='ai':
+        api=os.getenv('AI_BASE_URL','').rstrip('/')
+        key=os.getenv('AI_API_KEY','')
+        if not (api.startswith('https://') and urlsplit(api).hostname and key and os.getenv('AI_MODEL')):
+            w.status('probe_status','AI 配置不完整')
+        else:
+            try:
+                async with httpx.AsyncClient(timeout=8,trust_env=False) as client:
+                    r=await client.get(api+'/models',headers={'Authorization':'Bearer '+key})
+                    r.raise_for_status()
+                w.status('probe_status',f'AI 连通正常 (HTTP {r.status_code})')
+            except Exception as exc:
+                w.status('probe_status','AI 检测失败 · '+w.short_error(exc))
+    elif target=='smtp':
+        if not w.members.email_ready():
+            w.status('probe_status','SMTP 配置不完整')
+        else:
+            try:
+                await asyncio.to_thread(_smtp_ping)
+                w.status('probe_status','SMTP 连通并认证成功')
+            except Exception as exc:
+                w.status('probe_status','SMTP 检测失败 · '+type(exc).__name__)
+    elif target=='webhook':
+        url=os.getenv('ALERT_WEBHOOK_URL','').strip()
+        if not url:
+            w.status('probe_status','未配置 ALERT_WEBHOOK_URL')
+        else:
+            try:
+                code=await w.public_post_json(url,{'msg_type':'text','content':{'text':'[WhatsHot] 运维告警通道连通性测试成功'},'text':'[WhatsHot] 运维告警通道连通性测试成功'})
+                w.status('probe_status',f'Webhook 连通正常 (HTTP {code})')
+            except Exception as exc:
+                w.status('probe_status','Webhook 检测失败 · '+w.short_error(exc))
+    else:
+        raise HTTPException(400,'未知检测目标')
+    return RedirectResponse('/admin#runtime',303)

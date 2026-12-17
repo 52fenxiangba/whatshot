@@ -29,7 +29,7 @@
 <label><span><input type="checkbox" name="{{key}}" {{'checked' if cfg.get(key,default)=='1'}}> {{label}}</span></label>
 {% endfor %}
 <label>今日成功率低于此值时在后台告警（%，至少采集 10 次）<input type="number" name="threshold" min="0" max="100" value="{{cfg.get('threshold','70')}}" required></label>
-<button class="primary">保存任务设置</button></form><small>最近数据库优化　{{cfg.optimized or '等待首次维护'}} · <a href="#collector">调整采集间隔</a></small></article>
+<button class="primary">保存任务设置</button></form><small>最近数据库优化　{{cfg.optimized or '等待首次维护'}} · 运维告警通道：Webhook {{'已配置' if center.channels.webhook else '未配置'}} / 邮件 {{'已配置' if center.channels.email else '未配置'}}（{{cfg.alert_status or '暂无外发记录'}}） · <a href="#collector">调整采集间隔</a></small></article>
 <article id="transfer"><h3>数据源导入与导出</h3>
 <p>JSON 包含全部榜单设置和订阅地址，请妥善保管。按 ID 合并并覆盖同名配置，未列出的来源不变。建议先导出留底。</p>
 <form method="post">{{token('export')}}<button>导出 {{catalog|length}} 个榜单</button></form>

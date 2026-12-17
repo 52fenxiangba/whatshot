@@ -187,3 +187,4 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 nav aside{border:1px solid var(--line)}
 .grid article,.eventslist article{transition:border-color .18s ease}
 .grid article:hover,.eventslist article:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+mark{background:color-mix(in srgb,var(--accent) 22%,transparent);color:inherit;padding:0 3px;border-radius:4px}

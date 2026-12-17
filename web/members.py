@@ -127,6 +127,7 @@ async def maintenance():
                         w.db.execute(f'delete from {table} where {field}<?',(deadline,))
                     w.db.execute("delete from views where day<date('now','-90 days')")
                 w.center.maintain()
+                await w.center.notify_alerts()
                 if w.database!=':memory:' and os.getenv('BACKUP_KEEP','3')!='0':
                     saved=await asyncio.to_thread(backup.backup,w.database)
                     w.status('last_backup',saved.name)

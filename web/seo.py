@@ -113,12 +113,15 @@ def track(request):
         w.db.execute('insert into crawlers values(?,?,1) on conflict(day,bot) do update set n=n+1',
                      (datetime.now().date().isoformat(),bot))
 
-def terms():
+def _build_terms():
     titles=w.rows('''select title from headlines join sources using(id)
        where enabled=1 and rank<=3 and section='boards' order by pos,id,rank limit 300''')
     common={'有哪些','如何评价','领导人','回应','哪些','vs','有哪','结束','今天','近日','这个','他们','宣布','表示','正式','发布'}
     cloud=content.cloud(list({r['title']:r for r in titles}.values()))
     return {word:n for word,n in cloud.items() if word not in common and len(word)<=32}
+
+def terms():
+    return w.cached('seo_terms',_build_terms)
 
 def days():
     # Probe each day using the timestamp index instead of grouping all retained snapshots.
@@ -162,19 +165,24 @@ async def topic(request:Request,word:str=''):
     return w.render(request,(word+' 相关热点与榜单' if word else '热门话题'),'topics',
                     word=word,topics=cloud,groups=w.search_tools.collections() if not word else {},matches=matches,cfg=w.settings())
 
+def _grams(t):
+    return {t[i:i+2] for i in range(len(t)-1) if t[i:i+2].isalnum()}
+
+def _build_related_pool():
+    rows=w.rows("""select h.id,h.uid,h.title,s.name from headlines h join sources s using(id)
+                  where enabled=1 and rank<=10 order by pos,rank limit 2000""")
+    return [(r,r['title'].casefold(),_grams(r['title'][:100].casefold())) for r in rows]
+
 def related(item):
     title=item['title'].casefold()
-    def grams(t):
-        return {t[i:i+2] for i in range(len(t)-1) if t[i:i+2].isalnum()}
-    keys=grams(title[:100])
+    keys=_grams(title[:100])
     if not keys:
         return []
     found={}
-    for r in w.rows("""select h.id,h.uid,h.title,s.name from headlines h join sources s using(id)
-                  where enabled=1 and rank<=10 order by pos,rank limit 2000"""):
-        if r['uid']==item['uid'] or r['title'] in found or r['title'].casefold()==title:
+    for r,r_fold,r_grams in w.cached('related_pool',_build_related_pool):
+        if r['uid']==item['uid'] or r['title'] in found or r_fold==title:
             continue
-        overlap=len(keys & grams(r['title'][:100].casefold()))
+        overlap=len(keys & r_grams)
         if overlap>=min(2,len(keys)):
             found[r['title']]=dict(r,score=overlap)
     return sorted(found.values(),key=lambda x:-x['score'])[:6]

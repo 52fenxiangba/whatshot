@@ -82,7 +82,7 @@ def meta(title,section,ctx):
     return result
 
 
-def collections():
+def _build_collections():
     # Use a bounded sample for discovery, then show only distinct, matching stories.
     sample=w.rows("""select h.id,h.uid,h.title,h.rank,h.ts,s.name from headlines h join sources s using(id)
         where enabled=1 and h.rank<=10 order by s.pos,h.rank,h.id limit 1500""")
@@ -100,6 +100,9 @@ def collections():
         if len(hits)>=2 and len({r['id'].split('~')[0] for r in hits})>=2:
             result['/focus/'+word+'.html']=(word+' · 跨平台排名对比',hits[:80])
     return result
+
+def collections():
+    return w.cached('collections',_build_collections,extra=w.settings().get('feature_data',''))
 
 
 def show(request,path):
