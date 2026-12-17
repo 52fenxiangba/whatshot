@@ -209,24 +209,48 @@
    c.fillStyle='#102932';c.fillRect(0,0,1080,1350)
    c.fillStyle='#26d8bf';c.fillRect(76,86,20,60)
    c.font='bold 50px sans-serif';c.fillText(meta.brand,120,135,860)
-   c.fillStyle='#f6faf9';c.fillRect(64,230,952,860)
-   c.fillStyle='#087873';c.font='bold 38px sans-serif'
-   c.fillText(meta.source+'  /  第 '+meta.rank+' 名',120,340,840)
-   c.fillStyle='#12272f';c.font='bold 65px sans-serif'
-   let line='',y=490
+   c.fillStyle='#f6faf9'
+   c.beginPath();c.roundRect(64,230,952,860,32);c.fill()
+   const tag=meta.source+'  ·  第 '+meta.rank+' 名'
+   c.font='bold 34px sans-serif'
+   const tagW=Math.min(820,c.measureText(tag).width+60)
+   c.fillStyle='#e1f5f2';c.beginPath();c.roundRect(116,292,tagW,68,34);c.fill()
+   c.fillStyle='#087873';c.fillText(tag,146,338,760)
+   c.fillStyle='#12272f';c.font='bold 62px sans-serif'
+   let line='',y=460
    for(const ch of title){
     if(c.measureText(line+ch).width>836){
-     if(y>=890){line=line.slice(0,-1)+'…';break}
-     c.fillText(line,120,y);line='';y+=88
+     if(y>=760){line=line.slice(0,-1)+'…';break}
+     c.fillText(line,120,y);line='';y+=86
     }
     line+=ch
    }
    c.fillText(line,120,y,836)
+   const summary=(meta.summary||'').trim()
+   if(summary&&summary!==title){
+    c.fillStyle='#50666e';c.font='30px sans-serif'
+    let sl='',sy=y+88,lines=0
+    for(const ch of summary){
+     if(c.measureText(sl+ch).width>836){
+      c.fillText(sl,120,sy);sl='';sy+=46;if(++lines>=2)break
+     }
+     sl+=ch
+    }
+    if(sl&&lines<2)c.fillText(sl+(summary.length>40?'…':''),120,sy,836)
+   }
    c.fillStyle='#99e4d9';c.font='36px sans-serif'
    c.fillText(meta.date+'  ·  '+location.host,76,1210,920)
    c.font='24px sans-serif';c.fillText(location.pathname,76,1270,920)
-   const link=document.createElement('a')
-   link.download='whatshot.png';link.href=canvas.toDataURL();link.click()
+   const name='whatshot-'+meta.source.replace(/[\\/:*?"<>|\s]+/g,'-')+'-'+meta.rank+'.png'
+   const finish=href=>{
+    const link=document.createElement('a')
+    link.download=name;link.href=href;link.click()
+   }
+   if(canvas.toBlob)canvas.toBlob(blob=>{
+    if(!blob){finish(canvas.toDataURL());return}
+    const url=URL.createObjectURL(blob);finish(url);setTimeout(()=>URL.revokeObjectURL(url),4000)
+   })
+   else finish(canvas.toDataURL())
   }
  }
  const path=location.pathname

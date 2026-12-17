@@ -16,7 +16,7 @@ def snapshots(database):
 
 
 def copy_db(src,dest,reset=False):
-    with closing(sqlite3.connect(src.as_uri()+'?mode=ro',uri=True)) as source, closing(sqlite3.connect(dest)) as target:
+    with closing(sqlite3.connect(src.as_uri()+'?mode=ro',uri=True,timeout=10)) as source, closing(sqlite3.connect(dest,timeout=10)) as target:
         source.backup(target,pages=256)
         target.execute('pragma journal_mode=delete')
         if target.execute('pragma quick_check').fetchone()!=('ok',):
@@ -58,7 +58,7 @@ def restore(database,name):
     copy_db(src,tmp,True)
     if dest.exists():
         print('恢复前已保存',backup(database,True))
-        with closing(sqlite3.connect(dest)) as conn:
+        with closing(sqlite3.connect(dest,timeout=10)) as conn:
             conn.execute('pragma wal_checkpoint(truncate)')
             conn.execute('pragma journal_mode=delete')
     if any(Path(str(dest)+ext).exists() for ext in ('-wal','-shm','-journal')):

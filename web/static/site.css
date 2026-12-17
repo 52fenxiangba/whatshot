@@ -181,3 +181,9 @@ body:not(.admin){padding-bottom:calc(62px + env(safe-area-inset-bottom))}
 #searchTools .metaFields label{display:grid;gap:6px;margin:12px 0}
 #searchTools form>label{width:100%}
 #searchTools textarea{width:100%}
+@media(prefers-color-scheme:dark){html:not(.light){color-scheme:dark;--bg:#101216;--fg:#e8edf1;--mut:#a4aab5;--line:#31353d;--card:#191c22;--accent:#19b9bf}html:not(.light) .move.fresh,html:not(.light) .goldstats div:first-child b,html:not(.light) .goldbox b{color:#f5b841}}
+html.dark .move.fresh,html.dark .goldstats div:first-child b,html.dark .goldbox b{color:#f5b841}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,canvas:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+nav aside{border:1px solid var(--line)}
+.grid article,.eventslist article{transition:border-color .18s ease}
+.grid article:hover,.eventslist article:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}

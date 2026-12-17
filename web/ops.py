@@ -56,7 +56,7 @@ def notice(code, message):
     <title>{code} · {escape(message)}</title><link rel="stylesheet" href="/static/site.css">
     <main><article><strong>{code}</strong><h1>{escape(message)}</h1>
     <a href="/">{'返回首页' if code==404 else '重新访问'}</a></article></main></html>""",
-    status_code=code, headers={'Cache-Control':'no-store','X-Robots-Tag':'noindex'})
+    status_code=code, headers={'Cache-Control':'no-store','X-Robots-Tag':'noindex','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'})
 
 
 def install(module):

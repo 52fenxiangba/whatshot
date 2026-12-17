@@ -1,15 +1,35 @@
 const $=s=>document.querySelector(s)
 const themeKey=document.body.classList.contains("admin")?"adminTheme":"theme"
-const theme=()=>document.documentElement.classList.toggle("dark",(localStorage[themeKey]||localStorage.theme)==="dark")
+const sysDark=matchMedia("(prefers-color-scheme:dark)")
+const isDark=()=>{
+ const pref=localStorage[themeKey]||localStorage.theme
+ return pref?pref==="dark":sysDark.matches
+}
+const theme=()=>{
+ const dark=isDark()
+ document.documentElement.classList.toggle("dark",dark)
+ document.documentElement.classList.toggle("light",!dark)
+ const btn=$("#theme")
+ if(btn){btn.textContent=dark?"☼":"☾";btn.setAttribute("aria-pressed",String(dark))}
+}
 theme()
-$("#theme").onclick=()=>{localStorage[themeKey]=document.documentElement.classList.contains("dark")?"light":"dark";theme();draw()}
+sysDark.addEventListener("change",()=>{if(!(localStorage[themeKey]||localStorage.theme)){theme();draw()}})
+$("#theme").onclick=()=>{localStorage[themeKey]=isDark()?"light":"dark";theme();draw()}
 if($("#adminTheme"))$("#adminTheme").onclick=()=>$("#theme").click()
 function menu(open){
  $("header").classList.toggle("open",open)
  $("#menu").setAttribute("aria-expanded",String(open))
 }
 $("#menu").onclick=()=>menu(!$("header").classList.contains("open"))
-document.addEventListener("keydown",e=>{if(e.key==="Escape")menu(false)})
+document.addEventListener("keydown",e=>{
+ if(e.key==="Escape")menu(false)
+ if(e.key==="/"&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.target.isContentEditable&&!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)){
+  e.preventDefault()
+  const box=$('input[type="search"]')
+  if(box)box.focus()
+  else location.href="/search"
+ }
+})
 document.addEventListener("click",e=>{if(!e.target.closest("header"))menu(false)})
 if($("#boardFilter")){
  const links=document.querySelectorAll("details .links a")
@@ -149,9 +169,16 @@ function label(t){
  const d=new Date(t*1000+8*3600000).toISOString()
  return d.slice(5,10)+" "+d.slice(11,16)
 }
+function fmtNum(n){
+ if(series===2)return "第 "+Math.round(n)+" 名"
+ if(Math.abs(n)>=1e8)return (n/1e8).toFixed(1)+"亿"
+ if(Math.abs(n)>=1e4)return (n/1e4).toFixed(1)+"万"
+ return String(+n.toFixed(2))
+}
 function draw(){
  if(!chart)return
- const w=chart.clientWidth,h=chart.clientHeight,d=devicePixelRatio
+ const w=chart.clientWidth,h=chart.clientHeight,d=devicePixelRatio||1
+ if(!w||!h)return
  chart.width=w*d;chart.height=h*d
  const ctx=chart.getContext("2d")
  ctx.scale(d,d)
@@ -175,20 +202,34 @@ function draw(){
   const value=lo+(hi-lo)*i/(steps||1)
   const n=series===2?Math.round(value):value
   ctx.fillStyle=ink
-  ctx.fillText(series===2?"第 "+n+" 名":String(+n.toFixed(2)),1,y(n)+4)
+  ctx.fillText(fmtNum(n),1,y(n)+4)
   ctx.globalAlpha=.23;ctx.fillRect(left,y(n),right-left,1);ctx.globalAlpha=1
  }
  ctx.fillText(label(visible[0][0]),left,h-6)
  if(span&&right-left>160){
   ctx.textAlign="right";ctx.fillText(label(visible.at(-1)[0]),right,h-6)
+  ctx.textAlign="left"
  }
  positions=times.map(t=>span?left+(t-times[0])/span*(right-left):(left+right)/2)
- ctx.strokeStyle=ctx.fillStyle=detail?"#079da5":"#b87d0a"
+ const color=detail?"#079da5":"#b87d0a"
+ if(positions.length>1){
+  const grad=ctx.createLinearGradient(0,top,0,bottom)
+  grad.addColorStop(0,detail?"rgba(7,157,165,0.22)":"rgba(184,125,10,0.22)")
+  grad.addColorStop(1,"rgba(0,0,0,0)")
+  ctx.fillStyle=grad
+  ctx.beginPath()
+  ctx.moveTo(positions[0],bottom)
+  positions.forEach((x,i)=>ctx.lineTo(x,y(v[i])))
+  ctx.lineTo(positions.at(-1),bottom)
+  ctx.closePath();ctx.fill()
+ }
+ ctx.strokeStyle=ctx.fillStyle=color
  ctx.lineWidth=2.2;ctx.beginPath()
  positions.forEach((x,i)=>ctx.lineTo(x,y(v[i])))
  ctx.stroke()
  if(v.length<60)positions.forEach((x,i)=>{ctx.beginPath();ctx.arc(x,y(v[i]),3,0,2*Math.PI);ctx.fill()})
  const j=active<0?visible.length-1:Math.min(active,visible.length-1)
+ ctx.save();ctx.setLineDash([4,4]);ctx.globalAlpha=.35;ctx.beginPath();ctx.moveTo(positions[j],top);ctx.lineTo(positions[j],bottom);ctx.stroke();ctx.restore()
  ctx.beginPath();ctx.arc(positions[j],y(v[j]),5,0,2*Math.PI);ctx.fill()
  if(output)output.textContent=label(visible[j][0])+"　"+(series===2?"第 "+v[j]+" 名":chart.dataset.unit+" "+v[j].toLocaleString("zh-CN"))+(v.length===1?" · 仅一次记录":"")
 }
@@ -212,7 +253,8 @@ if(detail){
   draw()
  }
 }
-draw();window.addEventListener("resize",draw)
+let resizeRaf
+draw();window.addEventListener("resize",()=>{cancelAnimationFrame(resizeRaf);resizeRaf=requestAnimationFrame(draw)})
 if($(".home .lead")&&!$(".home .tape a")){
  let checks=0
  const poll=setInterval(async()=>{

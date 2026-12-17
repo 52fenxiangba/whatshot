@@ -136,14 +136,12 @@ def track(request,code):
     agent=request.headers.get('user-agent','').lower()
     bot=next((b for b in w.seo.bots if b.lower() in agent),None)
     if bot:
-        with w.db:
-            w.db.execute('insert into crawler_log(ts,bot,path,code) values(?,?,?,?)',
-                         (int(time.time()),bot,path[:300],code))
-            w.db.execute('delete from crawler_log where seq<=(select max(seq)-1000 from crawler_log)')
+        w.db.execute('insert into crawler_log(ts,bot,path,code) values(?,?,?,?)',
+                     (int(time.time()),bot,path[:300],code))
+        w.db.execute('delete from crawler_log where seq<=(select max(seq)-1000 from crawler_log)')
     if code==200 and hasattr(request.state,'snapshot_time'):
-        with w.db:
-            w.db.execute('insert or replace into seen_items(id,uid,ts) values(?,?,?)',
-                         (request.path_params['key'],request.path_params['uid'],request.state.snapshot_time))
+        w.db.execute('insert or replace into seen_items(id,uid,ts) values(?,?,?)',
+                     (request.path_params['key'],request.path_params['uid'],request.state.snapshot_time))
 
 
 async def dead():
@@ -159,7 +157,7 @@ async def dead():
         else:
             async with w.trend_slots:
                 item,points,_=await asyncio.to_thread(w.disk_trend,key,uid,True)
-        if item:
+        if item and w.visible(item):
             with w.db:
                 w.db.execute('update seen_items set ts=? where id=? and uid=?',(points[0][0],key,uid))
         elif not w.db.execute('select 1 from headlines where id=? and uid=?',(key,uid)).fetchone():

@@ -33,6 +33,9 @@ create table if not exists limits(bucket text primary key,n integer,expires inte
 def now():
     return int(time.time())
 
+def client_ip(request):
+    return request.client.host if request.client else 'unknown'
+
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -79,7 +82,8 @@ def remember(request,s,item=None):
         w.db.execute('delete from visits where mid=? and rowid not in (select rowid from visits where mid=? order by ts desc,rowid desc limit 100)',(mid,mid))
 
 def scan(src,items):
-    if not w.db.execute('select enabled from sources where id=?',(src['id'],)).fetchone()[0]:
+    row=w.db.execute('select enabled from sources where id=?',(src['id'],)).fetchone()
+    if not row or not row[0]:
         return
     subscriptions=w.rows('select mid,word,notify from watches join members using(mid) where enabled=1')
     if not subscriptions:
@@ -209,10 +213,11 @@ async def account(request:Request):
         value=f.get('password','')
         if not re.fullmatch(r'[a-zA-Z0-9_\u4e00-\u9fff]{3,24}',name) or not 10<=len(value)<=128:
             return account_page(request,m,'用户名限 3–24 个中英文、数字或下划线，密码需 10–128 位。')
-        throttle('auth:'+request.client.host,30,600)
+        ip=client_ip(request)
+        throttle('auth:'+ip,30,600)
         throttle('name:'+name.lower(),10,600)
         if action=='register':
-            throttle('signup:'+request.client.host,6,3600)
+            throttle('signup:'+ip,6,3600)
         row=w.db.execute('select * from members where name=?',(name,)).fetchone()
         salt=row['password'].split(':')[0] if row else secrets.token_hex(16)
         async with hash_slots:
@@ -308,11 +313,12 @@ def install(module):
     async def traffic(request,call_next):
         response=await call_next(request)
         if request.method=='GET':
-            w.search_tools.track(request,response.status_code)
-        if request.method=='GET' and response.status_code==200 and response.headers.get('content-type','').startswith('text/html'):
+            is_html=response.status_code==200 and response.headers.get('content-type','').startswith('text/html')
             page=request.url.path.strip('/').split('/')[0] or 'home'
-            if page not in ('admin','account'):
-                with w.db:
+            track_html=is_html and page not in ('admin','account')
+            with w.db:
+                w.search_tools.track(request,response.status_code)
+                if track_html:
                     w.seo.track(request)
                     w.center.track(request,page)
                     w.db.execute('insert into views values(?,?,1) on conflict(day,page) do update set n=n+1',

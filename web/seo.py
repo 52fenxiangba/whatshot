@@ -63,7 +63,7 @@ def cover(item):
 
 async def image(key:str,uid:str):
     mode=w.settings().get('images','off')
-    if mode=='off' or not re.fullmatch('[a-f0-9]{20}',uid):
+    if w.database==':memory:' or mode=='off' or not re.fullmatch('[a-f0-9]{20}',uid):
         raise HTTPException(404)
     src=w.find(key)
     async with image_slots:
@@ -158,7 +158,7 @@ async def topic(request:Request,word:str=''):
     if word and word not in cloud:
         raise HTTPException(404)
     matches=w.rows("""select h.*,s.name from headlines h join sources s using(id)
-        where enabled=1 and instr(folded,?)>0 order by ts desc,rank limit 80""",word.casefold()) if word else []
+        where enabled=1 and instr(folded,?)>0 order by ts desc,rank limit 80""",w.normalize(word)) if word else []
     return w.render(request,(word+' 相关热点与榜单' if word else '热门话题'),'topics',
                     word=word,topics=cloud,groups=w.search_tools.collections() if not word else {},matches=matches,cfg=w.settings())
 
@@ -185,13 +185,13 @@ def metadata(req,title,section,ctx):
         path+='?page='+str(ctx['page'])
     elif path in ('/boards','/news','/flash','/newsflash','/social','/events','/gold') and req.url.query:
         from urllib.parse import urlencode
-        query=urlencode([(k,req.query_params[k]) for k in ('cat','page','ai','days') if req.query_params.get(k)])
+        query=urlencode([(k,req.query_params[k]) for k in ('cat','page','ai','days','view') if req.query_params.get(k)])
         if query:
             path+='?'+query
     crumbs=[('首页','/')]
     if ctx.get('item'):
         b=ctx['board']
-        crumbs.extend([(w.nav[section],'/'+section),(b['name'],'/board/'+b['id'])])
+        crumbs.extend([(w.nav[section],'/'+section),(b['name'],'/board/'+quote(b['id'],safe=''))])
     elif ctx.get('board'):
         crumbs.append((w.nav[section],'/'+section))
     elif ctx.get('word') or ctx.get('collection'):
@@ -200,22 +200,28 @@ def metadata(req,title,section,ctx):
         crumbs.append(('每日热榜归档','/archive'))
     if section:
         crumbs.append((title,path))
-    data={'@context':'https://schema.org','@type':'WebPage','name':title,'url':w.base+path}
+    meta=w.search_tools.meta(title,section,ctx)
+    data={'@context':'https://schema.org','@type':'WebPage','name':title,'description':meta['description'],'url':w.base+path}
     if section:
         data['breadcrumb']={'@type':'BreadcrumbList','itemListElement':[
             {'@type':'ListItem','position':i,'name':name,'item':w.base+link}
             for i,(name,link) in enumerate(crumbs,1)]}
     else:
         data.update({'@type':'WebSite','name':ctx['cfg'].get('brand') or '什么火了'})
+    og_image=''
     if ctx.get('item'):
+        data['datePublished']=datetime.fromtimestamp(ctx['points'][0][0],timezone.utc).isoformat()
         data['dateModified']=datetime.fromtimestamp(ctx['points'][-1][0],timezone.utc).isoformat()
         if ctx.get('picture') and ctx['cfg'].get('images') in ('local','r2'):
-            data['image']=w.base+'/image/'+ctx['board']['id']+'/'+ctx['item']['uid']
+            og_image=w.base+'/image/'+quote(ctx['board']['id'],safe='')+'/'+ctx['item']['uid']
+            data['image']=og_image
+    elif ctx['cfg'].get('logo'):
+        og_image=ctx['cfg']['logo']
     if ctx.get('matches'):
         data['mainEntity']={'@type':'ItemList','itemListElement':[
-            {'@type':'ListItem','position':i,'name':r['title'],'url':w.base+'/item/'+r['id']+'/'+r['uid']+'.html'}
+            {'@type':'ListItem','position':i,'name':r['title'],'url':w.base+'/item/'+quote(r['id'],safe='')+'/'+r['uid']+'.html'}
             for i,r in enumerate(ctx['matches'],1)]}
-    return dict(path=path,crumbs=crumbs,structured=data,meta=w.search_tools.meta(title,section,ctx))
+    return dict(path=path,crumbs=crumbs,structured=data,meta=meta,og_image=og_image)
 
 def dashboard():
     stats=dict(site_ok=bool(re.fullmatch(r'https://[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}',w.base)),
@@ -256,7 +262,7 @@ async def scheduled():
         if retry:
             import json
             last=w.db.execute("select paths from push_log where engine='baidu' and kind!='手动' order by seq desc limit 1").fetchone()
-            ids=[path.split('/')[-1][:-5] for path in json.loads(last[0])] if last else []
+            ids=[path.split('/')[-1][:-5] for path in json.loads(last[0]) if path.endswith('.html')] if last else []
             entries=w.rows("select h.id,h.uid from headlines h join sources s using(id) where enabled=1 and h.uid in ("+
                 ','.join('?' for _ in ids)+")",*ids)
             if not entries:
@@ -299,9 +305,9 @@ async def jobs():
                 w.db.execute('delete from delivered where ts<?',(now-2592000,))
                 w.db.execute("delete from crawlers where day<date('now','-90 days')")
                 for row in w.rows('select hash from media_cache where ts<? limit 100',now-604800):
-                    if re.fullmatch('[0-9a-f]{64}',row['hash']):
+                    if w.database!=':memory:' and re.fullmatch('[0-9a-f]{64}',row['hash']):
                         (Path(w.database).parent/'images'/row['hash']).unlink(missing_ok=True)
-                        w.db.execute('delete from media_cache where hash=?',(row['hash'],))
+                    w.db.execute('delete from media_cache where hash=?',(row['hash'],))
         except Exception as exc:
             w.status('seo_error',type(exc).__name__)
         await asyncio.sleep(300)
