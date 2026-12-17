@@ -5,7 +5,7 @@
 {% if cfg.keywords %}<meta name="keywords" content="{{cfg.keywords}}">{% endif %}
 <meta name="description" content="{{cfg.description if not section and cfg.description else (item.text if item and item.text else title+' · 汇集全网热门话题、实时快讯与各平台热榜，查看排名变化和历史趋势。')[:150]}}">
 {% if section in ['admin','search','saved','account'] %}<meta name="robots" content="noindex">{% else %}<link rel="canonical" href="{{base}}{{path}}"><script type="application/ld+json">{{structured|tojson}}</script>{% endif %}
-<link rel="stylesheet" href="/static/site.css"><script defer src="/static/site.js"></script></head>
+<link rel="stylesheet" href="/static/site.css"><script defer src="/static/site.js"></script><script defer src="/static/discover.js"></script></head>
 <body class="{{section or 'home'}}">
 {% macro mark() %}<svg width="29" height="30" viewBox="0 0 32 34" aria-hidden="true"><defs><linearGradient id="fire" x2="0" y2="1"><stop stop-color="#ffda00"/><stop offset=".53" stop-color="#ff5800"/><stop offset="1" stop-color="#ff003d"/></linearGradient></defs><path fill="url(#fire)" d="M19 1C6 9 16 12 8 19Q6 15 8 12C-7 28 16 41 25 28Q31 22 24 14L21 20C22 13 13 11 19 1M23 10L28 3L27 10Z"/><path fill="white" d="M16 30Q8 28 15 21L16 25L20 20Q24 29 16 30"/></svg>{% endmacro %}
 <header><a class="brand" href="/">{% if cfg.logo %}<img src="{{cfg.logo}}" referrerpolicy="no-referrer" alt="">{% else %}{{mark()}}{% endif %}{{brand}}</a><nav>{% for k,v in nav.items() %}<div><a class="{{'on' if k==section}}" href="/{{ {'boards':'news','flash':'newsflash'}.get(k,k) }}">{{v}}{% if k %}<i>⌄</i>{% endif %}</a>{% if k %}<aside>{% if k=='events' %}<a href="/events">今日热点</a><a href="/archive">每日归档</a><a href="/topics">热门话题</a><a href="/events?ai=1">AI 热点</a><a href="/ai-timeline">AI 模型发布</a>{% else %}<a href="/{{ {'boards':'news','flash':'newsflash'}.get(k,k) }}">全部{{v}}</a><a href="/search?scope={{k}}">搜索{{v}}</a>{% if k=='boards' %}{% for c in ['科技','娱乐','财经','游戏','社区','生活'] %}<a href="/news?cat={{c}}">{{c}}</a>{% endfor %}{% endif %}{% endif %}</aside>{% endif %}</div>{% endfor %}<div class="mobilelink"><a href="/ai-timeline">AI 发布</a></div><div class="mobilelink"><a href="/developers">开发者</a></div><div class="mobilelink"><a href="/account">个人中心</a></div></nav>
@@ -25,7 +25,8 @@
 <div class="actions"><a class="primary" href="/events">看今日热点 →</a><a href="#features">它能做什么 ↓</a></div><section class="stats">{% for n,t in stats %}<div><b>{{'{:,}'.format(n)}}</b>{{t}}</div>{% endfor %}</section></section>
 <div class="tape">{% for i in range(3) %}<div>{% for j in range(2) %}{% for b in cards %}{% if b.entries|length>i %}<a href="/item/{{b.id}}/{{b.entries[i].uid}}.html">{{badge(b)}} #{{i+1}}　{{b.entries[i].title[:26]}}</a>{% endif %}{% endfor %}{% endfor %}</div>{% endfor %}</div>
 {% if cards %}<a class="lead" href="/item/{{cards[0].id}}/{{cards[0].entries[0].uid}}.html"><b>●</b>　此刻第一　{{cards[0].entries[0].title}}　→</a>{% else %}<p class="lead">首次采集中，稍后自动刷新…</p>{% endif %}
-<section id="features">{% for mod in layout(cfg) %}
+<section id="features">{% include 'customize.html' %}
+{% for mod in layout(cfg) %}<div data-module="{{mod}}" data-label="{{modules[mod]}}">
 {% if mod=="events" %}<h2>一件事为什么火，一页看明白。</h2>
 {% if hot %}{% set x=hot[0] %}<article><a href="/events">今日热点　→</a><h3>{{x.title}}</h3><p>{{x.text[:180]}}</p><div class="links">{% for k,v in x.refs.items() %}<a href="/item/{{k}}/{{v[1]}}.html">{{v[0]}} ↗</a>{% endfor %}</div></article>{% endif %}{% endif %}
 {% if mod=="first" %}<h2>每个平台的此刻第一，都在这里。</h2><article>{% for b in cards[:6] %}<a class="row" href="/item/{{b.id}}/{{b.entries[0].uid}}.html"><b>{{b.name}}</b><div>{{b.entries[0].title}}</div>↗</a>{% endfor %}</article>{% endif %}
@@ -35,7 +36,7 @@
 {% if mod=="gold" %}<h2>同样一克金，哪家最便宜？</h2><article>{% for x in prices[:5] %}<a class="row" href="/item/{{x.key}}/{{x.uid}}.html">{{x.brand}}<b>{{x.sellPrice}} 元/克</b></a>{% endfor %}<a href="/gold">全部报价 →</a></article>{% endif %}
 {% if mod=="links" %}<h2>顺手的，都替你想好了。</h2><div class="links"><a href="/saved">我的收藏</a><a href="/search">搜索榜单</a><a href="/events?ai=1">AI 热点</a></div>{% endif %}
 {% if mod=="api" %}<h2>把全网热度，接进你的 AI。</h2><div class="links"><a href="/developers">JSON API · RSS 订阅 ↗</a></div>{% endif %}
-{% if mod=="more" %}<h2>现在就去看看，{{brand}}。</h2><div class="links">{% for k,v in nav.items() if k %}<a href="/{{k}}">{{v}} ↗</a>{% endfor %}</div>{% endif %}{% if loop.index==3 %}{{advert(cfg.middle_ad,cfg.middle_link)}}{% endif %}
+{% if mod=="more" %}<h2>现在就去看看，{{brand}}。</h2><div class="links">{% for k,v in nav.items() if k %}<a href="/{{k}}">{{v}} ↗</a>{% endfor %}</div>{% endif %}</div>{% if loop.index==3 %}{{advert(cfg.middle_ad,cfg.middle_link)}}{% endif %}
 {% endfor %}</section>
 {% elif section=='developers' %}<article><h1>开发者中心</h1><p>打开任意榜单，点击 JSON 或 RSS 即可获取对应订阅地址。接口只读取本站最近一次采集结果。</p><h2>微博热搜</h2><a href="/api/weibo">{{base}}/api/weibo</a><p><a href="/rss/weibo">{{base}}/rss/weibo</a></p><a href="/search">查找更多榜单 →</a></article>
 {% elif section=='admin' %}
@@ -104,15 +105,15 @@
 <article id="logs"><h3>最近 50 次采集</h3>
 {% for r in logs %}<a class="logrow" href="/admin?edit={{r.id|urlencode}}#sources"><small>{{stamp(r.ts,'%m-%d %H:%M:%S')}}</small><span>{{r.name}}</span><span class="{{'bad' if r.error}}">{{r.error or (r.total|string+' 条')}}</span><small>{{r.duration}} ms</small></a>{% else %}<p>暂无记录，下一次采集完成后显示。</p>{% endfor %}</article></div>
 {% elif section=='archive' %}
-<h1>{{title}}</h1><p>按日期回看各平台当天最后一次采集成功的榜单。</p>
+<h1>{{title}}</h1>{% if dates %}<label>跳转日期 <input type="date" id="calendar" min="{{dates[-1]}}" max="{{dates[0]}}" value="{{day}}" data-dates="{{dates|tojson|forceescape}}"></label><small id="dateHint" role="status"></small>{% endif %}<p>按日期回看各平台当天最后一次采集成功的榜单。</p>
 <div class="links">{% for d in dates %}<a class="{{'chosen' if d==day}}" href="/archive/{{d}}.html">{{d}}</a>{% else %}暂时还没有归档。{% endfor %}</div>
 {% if day %}<div class="links">{% if page>1 %}<a href="?page={{page-1}}">← 上一页</a>{% endif %}第 {{page}} / {{pages}} 页{% if page<pages %}<a href="?page={{page+1}}">下一页 →</a>{% endif %}</div>{% endif %}
 {% elif section=='topics' %}
 <h1>{{title}}</h1><p>根据各平台热榜前三名的重复关键词生成，数字为样本中包含该词的不同标题数，点击查看全站当前报道。</p>
 <div class="links">{% for t,n in topics.items() %}<a class="{{'chosen' if t==word}}" href="/topic/{{t|urlencode}}.html">{{t}} · {{n}}</a>{% else %}暂时没有重复话题。{% endfor %}</div>
-{% if word %}<article><h3>当前在榜 · {{matches|length}} 条</h3>{% for hit in matches %}<a class="match" href="/item/{{hit.id}}/{{hit.uid}}.html"><b>{{hit.rank}}</b><div>{{hit.title}}<small>{{hit.name}} · {{stamp(hit.ts)}}</small></div>↗</a>{% endfor %}</article>{% endif %}
+{% if word %}<button class="watchNow" data-word="{{word}}">订阅「{{word}}」</button><article><h3>当前在榜 · {{matches|length}} 条</h3>{% for hit in matches %}<a class="match" href="/item/{{hit.id}}/{{hit.uid}}.html"><b>{{hit.rank}}</b><div>{{hit.title}}<small>{{hit.name}} · {{stamp(hit.ts)}}</small></div>↗</a>{% endfor %}</article>{% endif %}
 {% elif item %}
-<article class="detail"><a href="/board/{{board.id}}">{{board.name}} ›</a><h1>{{item.title}}</h1>{% if picture and cfg.images in ['local','r2'] %}<img class="cover" src="/image/{{board.id}}/{{item.uid}}" alt="{{item.title}}" loading="lazy" referrerpolicy="no-referrer">{% endif %}<p>{{item.text}}</p>{% if item.url %}<a class="primary" rel="noopener noreferrer" target="_blank" href="{{item.url}}">查看原文 ↗</a>{% endif %}
+<article class="detail"><a href="/board/{{board.id}}">{{board.name}} ›</a><h1>{{item.title}}</h1><div class="links"><button id="poster" data-brand="{{brand}}" data-source="{{board.name}}" data-rank="{{points[-1][2]}}" data-date="{{stamp(points[-1][0],'%Y-%m-%d %H:%M')}}">下载分享海报</button><button id="shareLink">分享链接</button></div>{% if picture and cfg.images in ['local','r2'] %}<img class="cover" src="/image/{{board.id}}/{{item.uid}}" alt="{{item.title}}" loading="lazy" referrerpolicy="no-referrer">{% endif %}<p>{{item.text}}</p>{% if item.url %}<a class="primary" rel="noopener noreferrer" target="_blank" href="{{item.url}}">查看原文 ↗</a>{% endif %}
 {% if insight %}<section class="insight"><h2>AI 热点解读</h2><small>根据采集材料自动生成，未经核实，请以原文为准。</small><p>{{insight}}</p></section>{% endif %}
 {% set unit={'sellPrice':'售价（元/克）','hot':'热度'}.get(metric,'排名') %}
 <div class="summary">
@@ -133,7 +134,7 @@
 {% elif board %}
 <div class="links"><a href="/{{section}}">← {{nav[section]}}</a><a href="/rss/{{board.id}}">RSS</a><a href="/api/{{board.id}}">JSON</a></div>
 {% if days %}<section class="archive">
-<strong>历史榜单</strong>
+<strong>历史榜单</strong><input type="date" id="calendar" aria-label="历史日期" value="{{selected}}" min="{{days|list|last}}" max="{{days|first}}"><small id="dateHint" role="status"></small>
 <select id="day" aria-label="选择日期">{% for day,slots in days.items() %}<option value="{{slots[0]}}" {{'selected' if day==selected}}>{{day}}</option>{% endfor %}</select>
 <select id="history" aria-label="选择时间">{% for t in days[selected] %}<option value="{{t}}" {{'selected' if board.ts==t}}>{{stamp(t,'%H:%M:%S')}}</option>{% endfor %}</select>
 {% if older %}<a href="?ts={{older}}">← 上一期</a>{% endif %}
@@ -142,20 +143,25 @@
 </section>{% endif %}{{card(board,true)}}
 {% elif section=='account' %}{% include 'account.html' %}
 {% elif section=='saved' %}<h1>我的收藏</h1><div class="links"><a href="/account">个人中心</a><button id="merge" hidden>导入本机收藏</button></div><div id="saved" class="links"></div>
-{% elif section=='events' %}<p class="live">● 实时热度</p><h1>{{'AI' if ai else '综合'}}榜</h1><p>按各榜前十名的标题相似度聚合，同一来源的多个子榜只计最高分。</p><div class="links"><a href="/events">综合榜</a><a href="?ai=1">AI 榜</a><a href="/ai-timeline">AI 模型发布</a></div>
+{% elif section=='events' %}<p class="live">● 实时热度</p><h1>{{'上升最快' if view=='rising' else '多平台热点' if view=='cross' else 'AI 榜' if ai else '综合榜'}}</h1>
+<div class="links"><a href="/events">综合榜</a><a href="?view=cross">多平台</a><a href="?view=rising">上升最快</a><a href="?ai=1">AI 榜</a><a href="/ai-timeline">AI 模型发布</a></div>
+{% if view=='rising' %}
+<p>取近 24 小时采集成功的前 60 个热榜，置顶优先。按最近两次快照的排名升幅折算每小时速度，新上榜不计。</p>
+<article>{% for x in climbs %}<a class="rankEntry" href="/item/{{x.id}}/{{x.uid}}.html"><span>{{x.title}}<br><small>{{x.name}} · 第 {{x.rank}} 名 · {{x.elapsed}} 秒内上升 {{x.gain}} 名</small></span><b>↑ {{'%.1f'|format(x.speed)}} 名/小时</b></a>{% else %}暂无上升记录，需至少两次有效采集。{% endfor %}</article>
+{% else %}<p>按各榜前十名的标题相似度聚合，同一来源的多个子榜只计最高分。{% if view=='cross' %}仅展示至少两个平台共同报道的热点。{% endif %}</p>
 {% if cloud %}<article class="wordcloud"><h3>热点关键词</h3>{% for word,n in cloud.items() %}<a href="/search?q={{word|urlencode}}" style="font-size:{{14+[n*2,16]|min}}px">{{word}} <small>{{n}}</small></a>{% endfor %}</article>{% endif %}
 <section class="eventslist">{% for x in hot %}<article><b>NO.{{'%02d'|format(loop.index)}}</b><h2><a href="/item/{{x.refs|first}}/{{(x.refs.values()|first)[1]}}.html">{{x.title}}</a></h2><p>{{x.text[:125]}}</p>
 <details class="chronology"><summary>跨平台时间线 · {{x.timeline|length}} 条记录</summary><small>各榜最近采集时间，不代表事件发生时间</small>
 {% for ts,name,rank,key,uid in x.timeline|sort %}<a href="/item/{{key}}/{{uid}}.html"><small>{{stamp(ts)}}</small>{{name}} · 第 {{rank}} 名</a>{% endfor %}</details><footer><div>{% for k,v in x.refs.items() %}<a href="/item/{{k}}/{{v[1]}}.html">{{v[0]}}　</a>{% endfor %}</div><strong>{{x.score}} 分<small>{{x.platforms|length}} 个来源</small></strong></footer></article>{% else %}暂无匹配数据{% endfor %}</section>
-{% elif section=='ai-timeline' %}<h1>AI 模型发布</h1><p>按采集时间排列 · 关键词匹配，未经人工核实</p><article>{% for x in releases %}<a class="row" href="/item/{{x.key}}/{{x.uid}}.html">{{stamp(x.ts)}}　{{x.title}}</a>{% else %}暂无匹配报道{% endfor %}</article>
+{% endif %}{% elif section=='ai-timeline' %}<h1>AI 模型发布</h1><p>按采集时间排列 · 关键词匹配，未经人工核实</p><article>{% for x in releases %}<a class="row" href="/item/{{x.key}}/{{x.uid}}.html">{{stamp(x.ts)}}　{{x.title}}</a>{% else %}暂无匹配报道{% endfor %}</article>
 {% else %}
 {% if section=='search' %}
 <section class="lookup">
 <h1>搜索全站</h1>
-<form action="/search"><input type="search" name="q" maxlength="80" value="{{q}}" placeholder="输入热点、平台或榜单名称" aria-label="搜索关键词" autofocus>
+<form action="/search"><datalist id="suggestions"></datalist><input type="search" list="suggestions" autocomplete="off" name="q" maxlength="80" value="{{q}}" placeholder="输入热点、平台或榜单名称" aria-label="搜索关键词" autofocus>
 <select name="scope" aria-label="搜索栏目"><option value="">全部栏目</option>{% for k in ['boards','flash','social','gold'] %}<option value="{{k}}" {{'selected' if scope==k}}>{{nav[k]}}</option>{% endfor %}</select>
 <button class="primary">搜索</button></form>
-{% if q %}<h2>当前在榜内容</h2>
+{% if q %}{% if q|length<=32 %}<button class="watchNow" data-word="{{q}}">订阅「{{q}}」</button>{% endif %}<h2>当前在榜内容</h2>
 <article>{% for x in hits[:20] %}<a class="match" href="/item/{{x.id}}/{{x.uid}}.html"><b>{{'%02d'|format(x.rank)}}</b><div>{{x.title}}<small>{{x.name}} · 第 {{x.rank}} 名　{{stamp(x.ts)}} 采集</small></div><span>↗</span></a>
 {% else %}<p>当前没有匹配的标题。试试缩短关键词，或切换到全部栏目。</p>{% endfor %}</article>
 <div class="links">{% if result>1 %}<a href="?q={{q|urlencode}}&scope={{scope}}&result={{result-1}}">← 上一页内容</a>{% endif %}{% if hits|length>20 %}<a href="?q={{q|urlencode}}&scope={{scope}}&result={{result+1}}">下一页内容 →</a>{% endif %}</div>
@@ -173,5 +179,5 @@
 {% if cfg.ad and cfg.link and section!='admin' %}<a class="ad" href="{{cfg.link}}" rel="sponsored nofollow">广告　{{cfg.ad}} ↗</a>{% endif %}
 {% if cards and section %}<section class="grid">{% for b in cards %}{{card(b)}}{% endfor %}</section>{% endif %}
 {% if group %}<div class="links">{% if page>1 %}<a href="?scope={{scope}}&cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page-1}}">← 上一页</a>{% endif %}第 {{page}} / {{(group|length+7)//8}} 页{% if group|length>page*8 %}<a href="?scope={{scope}}&cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page+1}}">下一页 →</a>{% endif %}</div>{% endif %}
-{% if friends and not section %}<div class="links friends">友情链接{% for name,link in friends %}<a href="{{link}}" rel="noopener" target="_blank">{{name}}</a>{% endfor %}</div>{% endif %}</main><footer class="foot">{{brand}} · 独立部署版{% if cfg.icp %}　<a href="https://beian.miit.gov.cn/" rel="nofollow">{{cfg.icp}}</a>{% endif %}　<a href="https://github.com/52fenxiangba/whatshot/tree/web-site">GitHub</a>　<a href="/archive">每日归档</a><a href="/topics">热门话题</a><a href="/sitemap.xml">站点地图</a></footer></body></html>
+{% if friends and not section %}<div class="links friends">友情链接{% for name,link in friends %}<a href="{{link}}" rel="noopener" target="_blank">{{name}}</a>{% endfor %}</div>{% endif %}</main><footer class="foot">{{brand}} · 独立部署版{% if cfg.icp %}　<a href="https://beian.miit.gov.cn/" rel="nofollow">{{cfg.icp}}</a>{% endif %}　<a href="https://github.com/52fenxiangba/whatshot/tree/web-site">GitHub</a>　<a href="/archive">每日归档</a><a href="/topics">热门话题</a><a href="/sitemap.xml">站点地图</a></footer>{% if section!='admin' %}<div class="dock" role="navigation" aria-label="手机快捷导航">{% for path,label in [('/','首页'),('/events','热点'),('/news','热榜'),('/search','搜索'),('/account','我的')] %}<a href="{{path}}">{{label}}</a>{% endfor %}</div>{% endif %}</body></html>
 

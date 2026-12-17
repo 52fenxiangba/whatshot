@@ -561,7 +561,7 @@ async def admin_action(f):
         return RedirectResponse('/admin#content',303)
     return RedirectResponse('/admin?edit='+quote(f.get('id','')),303)
 
-def events(catalog,ai):
+def events(catalog,ai,cross=False):
     buckets={}
     for s in catalog:
         if s['section'] not in ('boards','flash','social') or (s['pos']>=200 and not s.get('pinned')):
@@ -596,6 +596,8 @@ def events(catalog,ai):
                 match['platforms'][platform]=max(prior,11-rank)
                 match['score']+=match['platforms'][platform]-prior
     unique={id(v):v for group in buckets.values() for v in group}
+    if cross:
+        unique={k:x for k,x in unique.items() if len(x['platforms'])>=2}
     return sorted(unique.values(),key=lambda a:(a['score'],a['ts']),reverse=True)[:30]
 
 def index_candidates(grams,buckets):
@@ -651,6 +653,57 @@ members.install(sys.modules[__name__])
 ops.install(sys.modules[__name__])
 center.install(sys.modules[__name__])
 
+@app.get('/discover/suggest')
+async def suggest(q:str='',scope:str='',boards:bool=False):
+    term=q.strip()[:80].casefold()
+    if not term:
+        return []
+    if scope not in ('boards','flash','social','gold'):
+        scope=''
+    matches=rows("""select id,name from sources where enabled=1 and (?='' or section=?)
+        and instr(lower(name||' '||id),?)>0 order by pos,id limit ?""",
+        scope,scope,term,20 if boards else 4)
+    if boards:
+        return matches
+    titles=rows("""select title from headlines join sources using(id)
+        where enabled=1 and (?='' or section=?) and instr(folded,?)>0 and length(title)<=80
+        group by title order by min(rank),max(ts) desc limit 6""",scope,scope,term)
+    return list(dict.fromkeys([s['name'] for s in matches]+[x['title'] for x in titles]))
+
+
+@app.get('/discover/cards')
+async def chosen(request:Request):
+    keys=list(dict.fromkeys(request.query_params.getlist('id')))
+    if len(keys)>16 or any(len(key)>256 for key in keys):
+        raise HTTPException(400)
+    cards=[]
+    for key in keys:
+        source=db.execute('select name from sources where id=? and enabled=1',(key,)).fetchone()
+        if source:
+            entries=rows('select uid,title from headlines where id=? order by rank limit 3',key)
+            cards.append(dict(id=key,name=source[0],entries=entries))
+    return cards
+
+
+def rising(catalog):
+    result=[]
+    cutoff=int(time.time())-86400
+    recent=[s for s in catalog if s['section']=='boards' and s['attempt']>=cutoff and not s['error']]
+    for s in sorted(recent,key=lambda s:-s['pinned'])[:60]:
+        pair=rows('select ts,items from history where id=? and ts>=? order by ts desc limit 2',s['id'],cutoff)
+        if len(pair)<2:
+            continue
+        latest,previous=pair
+        elapsed=latest['ts']-previous['ts']
+        ranks={x['uid']:i for i,x in enumerate(allowed(unpack(previous['items'])),1)}
+        for rank,x in enumerate(allowed(unpack(latest['items'])),1):
+            gain=ranks.get(x['uid'],rank)-rank
+            if gain>0:
+                result.append(dict(id=s['id'],name=s['name'],uid=x['uid'],title=x['title'],
+                                   gain=gain,rank=rank,elapsed=elapsed,speed=gain*3600/elapsed))
+    return sorted(result,key=lambda r:(r['speed'],r['gain']),reverse=True)[:30]
+
+
 @app.get('/{verification}.txt')
 async def verification_file(verification:str):
     if not content.index_key() or verification!=content.index_key():
@@ -700,7 +753,9 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
                 cards.append(current)
                 if len(cards)==16:
                     break
-    hot=events(catalog,ai) if section in ('events','') else []
+    view=request.query_params.get('view') if section=='events' else ''
+    climbs=rising(catalog) if view=='rising' else []
+    hot=events(catalog,ai,view=='cross') if section in ('events','') and view!='rising' else []
     releases=[]
     if section in ('ai-timeline',''):
         for r in db.execute("select history.* from history join sources using(id) where enabled=1 and pos<200 order by ts desc limit 120"):
@@ -735,7 +790,7 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
                 briefs.append(snapshot(s))
                 if len(briefs)>=4:
                     break
-    response=render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope,result=result,cards=cards,briefs=briefs,prices=prices,trend=trend,stats=stats,group=group,cats=cats,cat=cat,q=q,page=page,ai=ai,hot=hot,cloud=content.cloud(hot),releases=releases,cfg=settings())
+    response=render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope,result=result,cards=cards,briefs=briefs,prices=prices,trend=trend,stats=stats,group=group,cats=cats,cat=cat,q=q,page=page,ai=ai,hot=hot,view=view,climbs=climbs,cloud=content.cloud(hot),releases=releases,cfg=settings())
     if cacheable:
         ops.misses+=1
         public_cache[cache_key]=(time.monotonic()+ops.ttl,response.body,dict(response.headers),bool(cards))

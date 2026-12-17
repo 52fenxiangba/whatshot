@@ -216,7 +216,7 @@ draw();window.addEventListener("resize",draw)
 if($(".home .lead")&&!$(".home .tape a")){
  let checks=0
  const poll=setInterval(async()=>{
-  if(document.hidden)return
+  if(document.hidden||$("#customize")?.open)return
   if(++checks>=8){
    clearInterval(poll)
    $(".home .lead").textContent="还没有榜单数据，请稍后刷新。"

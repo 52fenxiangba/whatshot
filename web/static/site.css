@@ -6,7 +6,7 @@ main{margin:auto;max-width:1520px;padding:24px;min-height:80vh}h1{font-size:28px
 @media(prefers-reduced-motion:reduce){.tape>div{animation:none}}
 .goldstats,.goldbox{display:grid;grid-template-columns:repeat(4,1fr);gap:22px;padding:24px;line-height:1.8}.goldstats{color:var(--mut);font-size:13px;background:radial-gradient(ellipse,#eba02716,transparent)}.goldstats b{font-size:32px;color:var(--fg)}.goldstats div:first-child b,.goldbox b{color:#b37800}.goldbox{grid-template-columns:3fr 2fr;padding:30px}.goldbox>div{min-width:0}.goldbox>div+div{border-left:1px solid var(--line);padding-left:24px}.goldbox canvas{margin-top:24px}details[open]~.strip{display:none}.boards main>.links:first-child{margin-top:-12px}
 @media(max-width:760px){.goldstats{grid-template-columns:1fr 1fr;padding:10px}.goldstats b{font-size:24px}.goldbox{display:block;padding:16px}.goldbox>div+div{border:0;padding:20px 0 0}.hero .stats{margin-top:31px;row-gap:19px}.hero p{margin-top:9px}}
-#features{max-width:1190px;scroll-margin-top:100px}#features h2{text-align:center;font-size:clamp(25px,3vw,44px);margin:100px 0 36px;font-weight:750}#features .links{justify-content:center}#features article{padding:26px}#features>article>h3{font-size:26px;margin-top:22px}.mini{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.mini article>a{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:2.1}.mini article>a:first-of-type{color:var(--pink)}
+#features{max-width:1190px;scroll-margin-top:100px}#features h2{text-align:center;font-size:clamp(25px,3vw,44px);margin:100px 0 36px;font-weight:750}#features .links{justify-content:center}#features article{padding:26px}#features [data-module]>article>h3{font-size:26px;margin-top:22px}.mini{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.mini article>a{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:2.1}.mini article>a:first-of-type{color:var(--pink)}
 @media(max-width:950px){.mini{grid-template-columns:repeat(2,minmax(0,1fr))}#features article{padding:15px}.mini{gap:7px}.mini article>a{font-size:13px}#features h2{margin:60px 0 24px}}
 [hidden],.mobilelink{display:none!important}
 .lookup{max-width:980px;margin:20px auto 38px}
@@ -148,3 +148,30 @@ h1,.crumbs{overflow-wrap:anywhere}
 html.dark .admin article,html.dark .admin .adminMenu{border:1px solid var(--line)}
 html.dark .admin .primary{color:#081a1b;background:var(--accent)}
 @media(max-width:740px){.chartGrid{grid-template-columns:minmax(0,1fr)}.trendBox{padding:10px}.trendBox text{font-size:20px}}
+
+#customize{margin:32px auto 18px;padding:16px 20px;background:var(--card);border:1px solid var(--line);border-radius:16px}
+#customize summary{cursor:pointer;color:var(--accent);font-weight:650}
+.customGrid{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+#moduleList>div{display:flex;align-items:center;gap:5px;border-bottom:1px solid var(--line);cursor:grab}
+#moduleList label{display:block;flex:1}
+#moduleList input{margin-right:10px}
+#customize button,.watchNow{padding:10px 14px;margin:3px;background:var(--bg);border-radius:10px;overflow-wrap:anywhere}
+#pickedList button,.watchNow{background:var(--card);border:1px solid var(--line);color:var(--accent)}
+#customize button:disabled{opacity:.32}
+#optionsList{max-height:240px;overflow:auto}
+#myBoards h2{margin-top:40px}
+#customStatus{color:var(--accent)}
+#features [hidden],.dock{display:none}
+.events .rankEntry b{white-space:nowrap}
+@media(max-width:740px){
+.customGrid{grid-template-columns:minmax(0,1fr)}
+body:not(.admin){padding-bottom:calc(62px + env(safe-area-inset-bottom))}
+.dock{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:8;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+.dock a{flex:1;text-align:center;padding:17px 0;color:var(--mut);font-size:14px}
+.dock a[aria-current]{color:var(--accent);font-weight:700;box-shadow:inset 0 3px var(--accent)}
+.events .rankEntry{align-items:start;flex-direction:column}
+}
+#pickedList>div{display:flex;align-items:center;gap:2px}
+#pickedList span{flex:1;overflow-wrap:anywhere}
+#pickedList button{margin:2px;padding:10px 13px}
+#myBoards .mini a{overflow-wrap:anywhere}

@@ -1,0 +1,235 @@
+(()=>{
+ const get=s=>document.querySelector(s)
+ const make=(tag,text)=>{
+  const el=document.createElement(tag)
+  el.textContent=text
+  return el
+ }
+ function button(text,run){
+  const b=make('button',text)
+  b.onclick=run
+  return b
+ }
+ function suggest(input,list,boards,select){
+  let timer,request
+  function lookup(){
+   clearTimeout(timer)
+   request?.abort()
+   list.replaceChildren()
+   const q=input.value.trim()
+   if(!q)return
+   timer=setTimeout(async()=>{
+    request=new AbortController()
+    try{
+     const params=new URLSearchParams({q,boards,scope:get('[name=scope]')?.value||''})
+     const result=await fetch('/discover/suggest?'+params,{signal:request.signal})
+     if(!result.ok)return
+     for(const row of await result.json()){
+      if(boards)list.append(button('＋ '+row.name,()=>select(row)))
+      else list.append(new Option(row,row))
+     }
+    }catch(e){if(e.name!=='AbortError'&&boards)list.textContent='无法读取榜单，请重试'}
+   },250)
+  }
+  input.oninput=lookup
+  if(!boards)get('[name=scope]').onchange=lookup
+ }
+ if(get('#suggestions'))suggest(get('[name=q]'),get('#suggestions'),false)
+
+ if(get('#customize')){
+  const features=get('#features'),panel=get('#moduleList'),status=get('#customStatus')
+  const original=[...features.querySelectorAll('[data-module]')]
+  const defaults=original.map(el=>el.dataset.module)
+  let order=[...defaults],hidden=[],picked=[],drag,version=0
+  try{
+   const pref=JSON.parse(localStorage.homeLayout||'{}')
+   if(Array.isArray(pref.order))order=[...new Set([...pref.order.filter(x=>defaults.includes(x)),...defaults])]
+   if(Array.isArray(pref.hidden))hidden=pref.hidden.filter(x=>defaults.includes(x))
+   if(Array.isArray(pref.picked))picked=pref.picked.filter(x=>typeof x?.id==='string'&&typeof x.name==='string').slice(0,16)
+  }catch{}
+  function save(){
+   try{
+    localStorage.homeLayout=JSON.stringify({order,hidden,picked})
+    status.textContent='已保存到本机'
+   }catch{status.textContent='浏览器未允许本地保存'}
+  }
+  function move(from,to){
+   if(from<0||to<0||to>=order.length||from===to)return
+   order.splice(to,0,order.splice(from,1)[0])
+   save()
+   layout()
+   panel.children[to].querySelector('input').focus()
+  }
+  function layout(){
+   panel.replaceChildren()
+   const ad=features.querySelector(':scope > .ad')
+   order.forEach((key,i)=>{
+    const el=original[defaults.indexOf(key)]
+    el.hidden=hidden.includes(key)
+    features.append(el)
+    if(i===2&&ad)features.append(ad)
+    const row=document.createElement('div'),label=make('label','⠿　'+el.dataset.label)
+    const box=document.createElement('input')
+    box.type='checkbox'
+    box.checked=!el.hidden
+    box.onchange=()=>{
+     el.hidden=!box.checked
+     hidden=box.checked?hidden.filter(x=>x!==key):[...hidden,key]
+     save()
+    }
+    label.prepend(box)
+    row.draggable=true
+    row.ondragstart=e=>{drag=i;e.dataTransfer.setData('text/plain',key)}
+    row.ondragover=e=>e.preventDefault()
+    row.ondrop=e=>{e.preventDefault();if(Number.isInteger(drag))move(drag,i);drag=null}
+    row.ondragend=()=>{drag=null}
+    row.append(label)
+    for(const [arrow,offset] of [['↑',-1],['↓',1]]){
+     const b=button(arrow,()=>move(i,i+offset))
+     b.disabled=!order[i+offset]
+     b.setAttribute('aria-label',el.dataset.label+(offset<0?'上移':'下移'))
+     row.append(b)
+    }
+    panel.append(row)
+   })
+  }
+  async function cards(){
+   const current=++version,area=get('#myBoards'),grid=area.querySelector('.mini'),list=get('#pickedList')
+   list.replaceChildren()
+   grid.replaceChildren()
+   area.hidden=!picked.length
+   if(!picked.length)return
+   const params=new URLSearchParams()
+   for(const [index,x] of picked.entries()){
+    params.append('id',x.id)
+    const row=document.createElement('div')
+    row.append(make('span',x.name))
+    for(const [icon,label,offset] of [['↑','上移',-1],['↓','下移',1],['×','移除',0]]){
+     const b=button(icon,()=>{
+      picked.splice(index,1)
+      if(offset)picked.splice(index+offset,0,x)
+      save();cards()
+     })
+     b.setAttribute('aria-label',label+x.name)
+     b.disabled=!picked[index+offset]
+     row.append(b)
+    }
+    list.append(row)
+   }
+   try{
+    const response=await fetch('/discover/cards?'+params)
+    if(!response.ok)throw Error()
+    const rows=await response.json()
+    if(version!==current)return
+    for(const row of rows){
+     const el=document.createElement('article'),heading=document.createElement('h3')
+     const link=make('a',row.name)
+     link.href='/board/'+encodeURIComponent(row.id)
+     heading.append(link)
+     el.append(heading)
+     for(const [i,x] of row.entries.entries()){
+      const a=make('a',(i+1)+'　'+x.title)
+      a.href='/item/'+encodeURIComponent(row.id)+'/'+encodeURIComponent(x.uid)+'.html'
+      el.append(a)
+     }
+     if(!row.entries.length)el.append(make('small','暂无在榜内容'))
+     grid.append(el)
+    }
+    if(rows.length<picked.length)grid.append(make('small','部分榜单暂不可用，请重新选择。'))
+   }catch{if(current===version)grid.textContent='榜单加载失败，请刷新重试'}
+  }
+  function add(rows){
+   const unique=rows.filter(x=>!picked.some(p=>p.id===x.id))
+   const available=16-picked.length
+   picked.push(...unique.slice(0,available))
+   save()
+   if(available<unique.length)status.textContent='已达到 16 个榜单上限'
+   get('#optionsList').replaceChildren()
+   get('#chooseBoard').value=''
+   cards()
+  }
+  suggest(get('#chooseBoard'),get('#optionsList'),true,row=>add([row]))
+  get('#useFollow').onclick=async()=>{
+   try{
+    const data=await (await fetch('/account/state',{cache:'no-store'})).json()
+    if(!data.login){location.href='/account';return}
+    const rows=Object.entries(data.follow).map(([id,name])=>({id,name}))
+    if(rows.length)add(rows)
+    else status.textContent='还没有关注榜单，可到热榜页点击关注。'
+   }catch{status.textContent='关注列表读取失败'}
+  }
+  get('#resetHome').onclick=()=>{
+   order=[...defaults];hidden=[];picked=[]
+   try{localStorage.removeItem('homeLayout')}catch{}
+   layout();cards();status.textContent='已恢复默认布局'
+  }
+  layout();cards()
+ }
+ const cal=get('#calendar')
+ if(cal)cal.onchange=()=>{
+  const day=cal.value,select=get('#day')
+  if(!day)return
+  if(select){
+   const slot=[...select.options].find(o=>o.text===day)
+   if(slot){location.href='?ts='+slot.value;return}
+  }else if(JSON.parse(cal.dataset.dates).includes(day)){
+   location.href='/archive/'+day+'.html';return
+  }
+  get('#dateHint').textContent='当天没有快照，请选择其他日期'
+ }
+ const watch=get('.watchNow')
+ if(watch)watch.onclick=async()=>{
+  watch.disabled=true
+  try{
+   const state=await (await fetch('/account/state',{cache:'no-store'})).json()
+   if(!state.login){location.href='/account';return}
+   const form=document.createElement('form')
+   form.method='post';form.action='/account'
+   for(const [name,value] of Object.entries({action:'watch',word:watch.dataset.word,csrf:state.csrf})){
+    const input=document.createElement('input')
+    input.type='hidden';input.name=name;input.value=value;form.append(input)
+   }
+   document.body.append(form);form.submit()
+  }catch{watch.disabled=false;watch.textContent='暂时无法订阅，点击重试'}
+ }
+ const poster=get('#poster')
+ if(poster){
+  const title=get('.detail h1').textContent
+  get('#shareLink').onclick=async e=>{
+   const btn=e.currentTarget
+   try{
+    if(navigator.share)await navigator.share({title,url:location.href})
+    else{await navigator.clipboard.writeText(location.href);btn.textContent='已复制链接'}
+   }catch(err){if(err.name!=='AbortError')prompt('复制链接',location.href)}
+  }
+  poster.onclick=()=>{
+   const canvas=document.createElement('canvas')
+   canvas.width=1080;canvas.height=1350
+   const c=canvas.getContext('2d'),meta=poster.dataset
+   c.fillStyle='#102932';c.fillRect(0,0,1080,1350)
+   c.fillStyle='#26d8bf';c.fillRect(76,86,20,60)
+   c.font='bold 50px sans-serif';c.fillText(meta.brand,120,135,860)
+   c.fillStyle='#f6faf9';c.fillRect(64,230,952,860)
+   c.fillStyle='#087873';c.font='bold 38px sans-serif'
+   c.fillText(meta.source+'  /  第 '+meta.rank+' 名',120,340,840)
+   c.fillStyle='#12272f';c.font='bold 65px sans-serif'
+   let line='',y=490
+   for(const ch of title){
+    if(c.measureText(line+ch).width>836){
+     if(y>=890){line=line.slice(0,-1)+'…';break}
+     c.fillText(line,120,y);line='';y+=88
+    }
+    line+=ch
+   }
+   c.fillText(line,120,y,836)
+   c.fillStyle='#99e4d9';c.font='36px sans-serif'
+   c.fillText(meta.date+'  ·  '+location.host,76,1210,920)
+   c.font='24px sans-serif';c.fillText(location.pathname,76,1270,920)
+   const link=document.createElement('a')
+   link.download='whatshot.png';link.href=canvas.toDataURL();link.click()
+  }
+ }
+ const path=location.pathname
+ const active=path==='/boards'||path.startsWith('/board/')?'/news':path
+ for(const a of document.querySelectorAll('.dock a'))if(a.pathname===active)a.setAttribute('aria-current','page')
+})()
