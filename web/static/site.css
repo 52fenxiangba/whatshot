@@ -108,3 +108,32 @@ h3 .follow[aria-pressed=true]{background:var(--accent);color:white}
 .related{margin-top:20px}
 .foot{flex-wrap:wrap}
 .boards main>.crumbs+.links{margin-top:0}
+
+.admin main{max-width:1220px;display:grid;grid-template-columns:172px minmax(0,1fr);gap:24px;align-items:start}
+.adminMenu{width:100%;position:sticky;top:75px;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:10px;max-height:calc(100vh - 90px);overflow:auto}
+.adminMenu>*{padding:10px 14px;white-space:nowrap;border-radius:10px}
+.adminMenu strong{font-size:17px;margin-bottom:6px}
+.adminMenu a:hover,.adminMenu a[aria-current]{background:var(--bg);color:var(--accent)}
+.adminBody{min-width:0;scroll-margin-top:90px}
+.rateList{max-height:340px;overflow:auto}
+.rateList a{display:flex;align-items:center;gap:14px;padding:10px 4px;border-bottom:1px solid var(--line)}
+.rateList small{margin-left:auto;white-space:nowrap}
+.rateList strong{text-align:right;min-width:66px;color:var(--accent)}
+@media(max-width:900px){
+.admin main{display:block}
+.adminMenu{top:62px;z-index:4;flex-direction:row;padding:4px;border-radius:12px;margin-bottom:15px}
+.adminMenu strong{display:none}
+.admin article,.adminBody{scroll-margin-top:132px}
+}
+@media(max-width:600px){
+form>*{max-width:100%;min-width:0}
+input,select,textarea{font-size:16px}
+form button,.links a{min-height:42px}
+article{padding:15px}
+.adminTitle{gap:4px}
+.admin form label{flex-basis:100%}
+.admin form button{white-space:normal}
+.adminMenu a{padding:11px}
+h1,.crumbs{overflow-wrap:anywhere}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.tape div{animation:none}}

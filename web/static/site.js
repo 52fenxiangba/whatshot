@@ -211,7 +211,23 @@ if(detail){
  }
 }
 draw();window.addEventListener("resize",draw)
-if($(".home .lead")&&!$(".home .tape a"))setTimeout(()=>location.reload(),15000)
+if($(".home .lead")&&!$(".home .tape a")){
+ let checks=0
+ const poll=setInterval(async()=>{
+  if(document.hidden)return
+  if(++checks>=8){
+   clearInterval(poll)
+   $(".home .lead").textContent="还没有榜单数据，请稍后刷新。"
+  }
+  try{
+   const response=await fetch("/",{cache:"no-store",signal:AbortSignal.timeout(10000)})
+   if(response.ok && (await response.text()).includes('class="lead" href="/item/')){
+    clearInterval(poll)
+    location.reload()
+   }
+  }catch{}
+ },15000)
+}
 
 
 for(const img of document.querySelectorAll("img.platform")){
@@ -226,4 +242,16 @@ const coverImage=document.querySelector("img.cover")
 if(coverImage){
  coverImage.onerror=()=>{coverImage.hidden=true}
  if(coverImage.complete&&!coverImage.naturalWidth)coverImage.hidden=true
+}
+
+if(document.querySelector('.adminMenu')){
+ const menu=document.querySelectorAll('.adminMenu a')
+ function highlight(){
+  for(const link of menu){
+   if(link.hash===(location.hash||'#overview'))link.setAttribute('aria-current','location')
+   else link.removeAttribute('aria-current')
+  }
+ }
+ highlight()
+ window.addEventListener('hashchange',highlight)
 }

@@ -39,8 +39,9 @@
 {% endfor %}</section>
 {% elif section=='developers' %}<article><h1>开发者中心</h1><p>打开任意榜单，点击 JSON 或 RSS 即可获取对应订阅地址。接口只读取本站最近一次采集结果。</p><h2>微博热搜</h2><a href="/api/weibo">{{base}}/api/weibo</a><p><a href="/rss/weibo">{{base}}/rss/weibo</a></p><a href="/search">查找更多榜单 →</a></article>
 {% elif section=='admin' %}
-<div class="adminTitle"><h1>站点管理</h1><span>● 服务已运行 {{health.minutes}} 分钟</span></div>
-<div class="links"><a href="#seo">SEO 与图片</a><a href="#members">用户与统计</a><a href="#sources">数据源</a><a href="#content">内容与 AI</a><a href="#design">网站与 SEO</a><a href="#collector">采集设置</a><a href="#logs">采集日志</a></div>
+
+<aside class="adminMenu" aria-label="管理导航"><strong>管理中心</strong>
+{% for key,label in [('overview','运行概况'),('sources','数据源'),('runtime','运行设置'),('quality','采集可用率'),('storage','容量与清理'),('collector','采集与代理'),('content','内容与 AI'),('design','网站与 SEO'),('seo','SEO 与图片'),('members','用户与统计'),('logs','采集日志')] %}<a href="#{{key}}">{{label}}</a>{% endfor %}</aside><div class="adminBody" id="overview"><div class="adminTitle"><h1>站点管理</h1><span>{% if cfg.maintenance=='1' %}维护中 · {% endif %}● 服务已运行 {{health.minutes}} 分钟</span></div>
 <article class="monitor"><strong>自动采集{{'已启用' if health.auto else '已暂停'}}</strong><span>正在采集 {{health.busy}}</span><span>待重试 {{health.retry}}</span><span>数据库 {{health.size}} MB</span><span>磁盘剩余 {{health.free}} GB</span></article>
 <section class="health">{% for k,name in [('success','采集成功'),('failed','采集失败'),('pending','等待采集'),('disabled','已停用')] %}<button data-state="{{k}}"><strong>{{counts[k]}}</strong>{{name}}</button>{% endfor %}</section>
 <p>点击状态筛选下方数据源。再次点击可清除筛选。</p><article id="sources"><h3>数据源与分类 · {{catalog|length}}</h3><input id="filter" placeholder="按平台、分类或错误过滤"><form id="batch" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="batch"><input type="hidden" name="ids">
@@ -49,6 +50,7 @@
 <form id="edit" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id"><label>名称<input name="name" required></label><label>栏目<select name="section">{% for k in ['boards','flash','social','gold'] %}<option value="{{k}}">{{nav[k]}}</option>{% endfor %}</select></label><label>分类<input name="cat" required value="综合"></label><label>排序值（小的优先）<input type="number" name="pos" value="10" required></label><label>采集间隔（300–86400 秒，0 跟随全局）<input type="number" min="0" max="86400" name="seconds" value="0" required></label>
 <label><span><input type="checkbox" name="pinned"> 首页热榜置顶</span></label>
 <label>新增订阅地址<input name="url" type="url" placeholder="https://"></label><label><input type="checkbox" name="enabled" checked> 启用</label><button class="primary">保存来源</button><button name="action" value="refresh">立即采集</button></form></article>
+{% include 'runtime.html' %}
 <article id="content"><h3>内容与 AI</h3>
 <p>分析任务每 5 分钟最多处理一个热点。开启后会向已配置的模型发送标题、摘要及来源，可能产生费用。今天已请求 {{usage}} 次。</p>
 <div class="credentials">{% for k,v in keys.items() %}<span>{{k}} · {{'已配置' if v else '未配置'}}</span>{% endfor %}</div>
@@ -72,7 +74,11 @@
 <h3>首页模块排序 · 数字越小越靠前</h3>
 <div class="moduleGrid">{% for k in layout(cfg) %}<label>{{modules[k]}}<input type="number" min="0" max="999" required name="sort_{{k}}" value="{{cfg.get('sort_'+k,loop.index0*10)}}"></label>{% endfor %}</div>
 <button class="primary">保存网站设置</button></form></article>
-<article id="collector"><h3>采集与页尾广告</h3><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="settings"><label>采集间隔（秒）<input name="interval" type="number" min="300" max="86400" value="{{cfg.interval or 1800}}"></label><label>按域名指定代理，未匹配直连<textarea name="proxy" placeholder='{"github.com":"socks5://127.0.0.1:1080"}'>{{cfg.proxy or '{}'}}</textarea></label><label>广告文案<input name="ad" value="{{cfg.ad}}"></label><label>广告链接<input type="url" name="link" value="{{cfg.link}}"></label><button class="primary">保存配置</button></form></article>
+<article id="collector"><h3>采集与页尾广告</h3><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="settings"><label>采集间隔（秒）<input name="interval" type="number" min="300" max="86400" value="{{cfg.interval or 1800}}"></label><label>精确配置（同名覆盖分组）<textarea name="proxy" placeholder='{"github.com":"socks5://127.0.0.1:1080"}'>{{cfg.proxy or '{}'}}</textarea></label><p>内置采集器按网址关键词匹配，未匹配直连。每组填写一个代理和一组域名，留空关闭。自定义 RSS 不使用分组。</p>
+{% for k,title in [('cn','国内'),('intl','国外')] %}
+<label>{{title}}代理<input name="{{k}}_proxy" autocomplete="off" type="password" value="{{cfg.get(k+'_proxy','')}}" placeholder="http(s) 或 socks5"></label>
+<label>{{title}}域名（空格分隔）<textarea name="{{k}}_domains">{{cfg.get(k+'_domains','')}}</textarea></label>{% endfor %}
+<label>广告文案<input name="ad" value="{{cfg.ad}}"></label><label>广告链接<input type="url" name="link" value="{{cfg.link}}"></label><button class="primary">保存配置</button></form></article>
 <article id="seo"><h3>SEO 与图片</h3>
 <p>站点地址　{{base}} · {{'符合自动推送的地址格式' if seo_stats.site_ok else '自动推送需要设置 HTTPS 域名，请检查 SITE_URL'}}</p>
 <div class="metrics"><div>在榜详情<strong>{{seo_stats.titles}}</strong></div><div>归档天数<strong>{{seo_stats.days}}</strong></div><div>热门话题<strong>{{seo_stats.topics}}</strong></div><div>图片缓存记录<strong>{{seo_stats.media}}</strong></div></div>
@@ -95,7 +101,7 @@
 <p>今日访问最多的页面类型</p><div class="links">{% for r in ops.pages %}<span>{{r.page}} · {{r.n}}</span>{% endfor %}</div>
 <h3>运行记录</h3><p>最近自动备份　{{cfg.last_backup or '暂无记录'}}<br>邮件通知　{{cfg.mail_status or '暂无记录'}}<br>最近维护异常　{{cfg.maintenance_error or '无'}}</p></article>
 <article id="logs"><h3>最近 50 次采集</h3>
-{% for r in logs %}<a class="logrow" href="/admin?edit={{r.id|urlencode}}#sources"><small>{{stamp(r.ts,'%m-%d %H:%M:%S')}}</small><span>{{r.name}}</span><span class="{{'bad' if r.error}}">{{r.error or (r.total|string+' 条')}}</span><small>{{r.duration}} ms</small></a>{% else %}<p>暂无记录，下一次采集完成后显示。</p>{% endfor %}</article>
+{% for r in logs %}<a class="logrow" href="/admin?edit={{r.id|urlencode}}#sources"><small>{{stamp(r.ts,'%m-%d %H:%M:%S')}}</small><span>{{r.name}}</span><span class="{{'bad' if r.error}}">{{r.error or (r.total|string+' 条')}}</span><small>{{r.duration}} ms</small></a>{% else %}<p>暂无记录，下一次采集完成后显示。</p>{% endfor %}</article></div>
 {% elif section=='archive' %}
 <h1>{{title}}</h1><p>按日期回看各平台当天最后一次采集成功的榜单。</p>
 <div class="links">{% for d in dates %}<a class="{{'chosen' if d==day}}" href="/archive/{{d}}.html">{{d}}</a>{% else %}暂时还没有归档。{% endfor %}</div>

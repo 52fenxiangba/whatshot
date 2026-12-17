@@ -1,0 +1,21 @@
+{% macro controls(action) %}<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{action}}">{% endmacro %}
+<article id="runtime"><h3>运行设置</h3>
+<p>公开页缓存 · 本次启动以来命中 {{runtime.hits}} 次，重新渲染 {{runtime.misses}} 次</p>
+<form method="post">{{controls('runtime')}}
+<label>采集并发数<input required type="number" min="1" max="12" name="concurrency" value="{{cfg.concurrency or 4}}"></label>
+<label>首页等公开页缓存秒数（0 关闭）<input required type="number" name="ttl" min="0" max="300" value="{{cfg.ttl or 12}}"></label>
+<label>404 页面提示<input name="missing" maxlength="100" placeholder="这个页面不存在或已过期" value="{{cfg.missing}}"></label>
+<label><span><input type="checkbox" name="maintenance" {{'checked' if cfg.maintenance=='1'}}> 维护模式 · 前台和订阅返回 503，后台和采集继续运行</span></label>
+<button class="primary">保存运行设置</button></form>
+<form method="post">{{controls('purge')}}<button>立即清空页面缓存</button></form></article>
+<article id="quality"><h3>采集可用率</h3>
+<p>按保留的采集记录计算，最差优先。连续失败三次暂停一小时，探测成功后恢复，也可点击来源手动采集。</p>
+<strong>自动暂停 · {{runtime.paused|length}}</strong>
+<div class="rateList">{% for r in runtime.paused %}<a href="/admin?edit={{r.id|urlencode}}#sources">{{r.name}} · {{stamp(r.until_ts)}} 后探测</a>{% endfor %}</div>
+<div class="links">{% for r in runtime.reasons %}<span>{{r.error}} × {{r.n}}</span>{% else %}暂无失败记录{% endfor %}</div>
+<div class="rateList">{% for r in runtime.rates %}<a href="/admin?edit={{r.id|urlencode}}#sources"><span>{{r.name}}</span><small>{{r.ok}} / {{r.n}}</small><strong>{{r.rate}}%</strong></a>{% else %}等待首次采集{% endfor %}</div></article>
+<article id="storage"><h3>容量与清理</h3>
+<p>数据库 {{health.size}} MB · 可复用空间 {{runtime.reusable}} MB · 磁盘剩余 {{health.free}} GB</p>
+<p>截至 {{stamp(runtime.cutoff+604800,'%m-%d %H:%M:%S')}}。预览有效期 15 分钟。清理历史前自动备份，保留各榜最后一份快照。释放的页由 SQLite 复用，文件不会立即缩小。</p>
+{% for action,label,n in [('history','清理七天前的历史快照 · '~runtime.old~' 条',runtime.old),('images','清理本地图片 · '~runtime.files~' 张 / '~runtime.mb~' MB（不删除 R2 文件）',runtime.files)] %}
+<form method="post">{{controls(action)}}<input type="hidden" name="cutoff" value="{{runtime.cutoff}}"><label><span><input type="checkbox" required name="confirm" value="yes"> 确认{{label}}</span></label><button {{'disabled' if not n}}>执行清理</button></form>{% endfor %}</article>

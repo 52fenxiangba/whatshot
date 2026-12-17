@@ -1,5 +1,5 @@
 import sys
-from web import content, members, seo
+from web import content, members, seo, ops
 import zlib, shutil, unicodedata
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
 from contextlib import asynccontextmanager, suppress
@@ -106,7 +106,7 @@ def visible(x):
 def allowed(items):
     return [x for x in items if visible(x)] if blocked else items
 
-config.ROUTE_PROXY = settings().get('proxy',config.ROUTE_PROXY)
+
 
 def safe(url):
     try:
@@ -160,15 +160,19 @@ def record(key,now,start,total,error=''):
     if error:
         prior=db.execute('select tries from retries where id=?',(key,)).fetchone()
         tries=prior[0]+1 if prior else 1
-        retry=now+(60 if tries==1 else 180) if tries<=2 else 0
+        paused=tries>=3 or db.execute('select 1 from pauses where id=?',(key,)).fetchone()
+        retry=0 if paused else now+(60 if tries==1 else 180)
         db.execute('insert or replace into retries values(?,?,?)',(key,retry,tries if retry else 0))
+        if paused:
+            db.execute('insert or replace into pauses values(?,?)',(key,now+3600))
     else:
+        db.execute('delete from pauses where id=?',(key,))
         db.execute('delete from retries where id=?',(key,))
 
 locks=set()
 async def collect(s):
     key=s['id']
-    if key in locks:
+    if key in locks or len(locks)>=ops.concurrency:
         return
     locks.add(key)
     start=time.monotonic()
@@ -190,6 +194,8 @@ async def collect(s):
         with db:
             members.scan(s,items)
             record(key,now,start,len(items))
+            if s['section']=='boards' and '/' in public_cache and not public_cache['/'][3]:
+                public_cache.pop('/')
             index_titles(key,now,items)
             db.execute('insert or replace into history values(?,?,?)',(key,now,zlib.compress(json.dumps(items,ensure_ascii=False).encode(),3)))
             db.execute('update sources set attempt=?,error="" where id=?',(now,key))
@@ -215,11 +221,8 @@ async def scheduler():
                     db.execute('delete from history where ts<?',(now-2592000,))
                 cleanup=now+3600
             interval=int(settings().get('interval',1800))
-            free=max(0,4-len(locks))
-            due=rows('''select s.* from sources s left join retries r using(id) left join preferences p using(id)
-                where enabled=1 and (attempt<?-coalesce(nullif(p.seconds,0),?) or r.next_ts between 1 and ?)
-                order by case when r.next_ts between 1 and ? then 0 else 1 end,coalesce(p.pinned,0) desc,attempt,pos,id limit 4''',
-                now,interval,now,now)
+            free=max(0,ops.concurrency-len(locks))
+            due=ops.due(now,interval) if free else []
             pending=[s for s in due if s['id'] not in locks]
             for source in pending[:free]:
                 workers.create_task(collect(source))
@@ -304,7 +307,7 @@ def read_trend(connection,key,uid):
 @app.get('/item/{key}/{uid}.html')
 async def board(request:Request,key:str,uid:str='',ts:int=0):
     s=find(key)
-    if not uid and not ts and not s['attempt'] and os.getenv('COLLECT','1')=='1' and len(locks)<8:
+    if not uid and not ts and not s['attempt'] and os.getenv('COLLECT','1')=='1' and len(locks)<ops.concurrency:
         await collect(s)
     if not 0<=ts<=9999999999:
         raise HTTPException(400,'时间无效')
@@ -419,11 +422,13 @@ async def admin(request:Request):
             db.execute('pragma page_size').fetchone()[0]/2**20,1),
             retry=db.execute('select count(*) from retries join sources using(id) where enabled=1 and next_ts>0').fetchone()[0],
             auto=os.getenv('COLLECT','1')=='1')
-        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),counts=counts,seo_stats=seo.dashboard(),ops=members.dashboard(request.query_params.get('user','')[:24]),cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
+        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),counts=counts,seo_stats=seo.dashboard(),ops=members.dashboard(request.query_params.get('user','')[:24]),runtime=ops.dashboard(),cfg={'proxy':ops.original,**settings()},catalog=sources(True),csrf=csrf)
     f=await request.form()
     if f.get('csrf')!=csrf:
         raise HTTPException(403)
     try:
+        if f.get('action') in ('runtime','purge','history','images'):
+            return await ops.handle(f)
         if f.get('action')=='seo':
             seo.save(f)
             public_cache.clear()
@@ -499,12 +504,22 @@ async def admin(request:Request):
                 raise ValueError
             if not 300<=int(f['interval'])<=86400 or (f['link'] and not safe(f['link'])):
                 raise ValueError
+            values={k:f[k] for k in ['proxy','interval','ad','link']}
+            for k in ('cn_proxy','intl_proxy','cn_domains','intl_domains'):
+                if k in f:
+                    values[k]=f[k].strip()
+            try:
+                merged=ops.proxies({**settings(),**values})
+            except ValueError:
+                raise HTTPException(400,'请核对代理地址和分组域名，域名不能重复')
             with db:
-                db.executemany('insert or replace into settings values(?,?)',[(k,f[k]) for k in ['proxy','interval','ad','link']])
-            config.ROUTE_PROXY=f['proxy']
+                db.executemany('insert or replace into settings values(?,?)',values.items())
+            config.ROUTE_PROXY=merged
         else:
             key=f.get('id','')
             if f.get('action')=='refresh':
+                if key in locks or len(locks)>=ops.concurrency:
+                    raise HTTPException(409,'采集任务繁忙，请稍后重试')
                 await collect(find(key))
             else:
                 if not f['name'].strip() or f['section'] not in ['boards','flash','social','gold'] or not f['cat'].strip():
@@ -617,6 +632,7 @@ async def ai_loop():
 
 seo.install(sys.modules[__name__])
 members.install(sys.modules[__name__])
+ops.install(sys.modules[__name__])
 
 @app.get('/{verification}.txt')
 async def verification_file(verification:str):
@@ -631,8 +647,9 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
     if section not in nav and section not in ('search','saved','ai-timeline','developers'):
         raise HTTPException(404)
     cache_key=request.url.path
-    cacheable=not request.url.query and section in ('','events','gold','ai-timeline')
+    cacheable=ops.ttl and not request.url.query and section in ('','events','gold','ai-timeline')
     if cacheable and cache_key in public_cache and public_cache[cache_key][0]>time.monotonic():
+        ops.hits+=1
         return HTMLResponse(public_cache[cache_key][1],headers=public_cache[cache_key][2])
     catalog=sources()
     stats=[(len({s['id'].split('~')[0] for s in catalog}),'个来源'),(len(catalog),'个榜单'),(len({s['id'].split('~')[0] for s in catalog if s['section']=='flash'}),'个快讯来源'),(sum(bool(s['attempt'] and not s['error']) for s in catalog),'个榜单采集成功')]
@@ -703,5 +720,6 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
                     break
     response=render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope,result=result,cards=cards,briefs=briefs,prices=prices,trend=trend,stats=stats,group=group,cats=cats,cat=cat,q=q,page=page,ai=ai,hot=hot,cloud=content.cloud(hot),releases=releases,cfg=settings())
     if cacheable:
-        public_cache[cache_key]=(time.monotonic()+12,response.body,dict(response.headers))
+        ops.misses+=1
+        public_cache[cache_key]=(time.monotonic()+ops.ttl,response.body,dict(response.headers),bool(cards))
     return response
