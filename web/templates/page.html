@@ -1,9 +1,9 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 {% set brand=cfg.brand or '什么火了' %}
 <link rel="icon" href="{{cfg.logo or '/static/fire.svg'}}">
-<title>{% if not section and cfg.seo %}{{cfg.seo}}{% else %}{{title}} · {{brand}}{% if not section %} · 今日热榜、全网热搜与实时快讯{% endif %}{% endif %}</title>
-{% if cfg.keywords %}<meta name="keywords" content="{{cfg.keywords}}">{% endif %}
-<meta name="description" content="{{cfg.description if not section and cfg.description else (item.text if item and item.text else title+' · 汇集全网热门话题、实时快讯与各平台热榜，查看排名变化和历史趋势。')[:150]}}">
+<title>{{meta.title}}</title>
+{% if meta.keywords %}<meta name="keywords" content="{{meta.keywords}}">{% endif %}
+<meta name="description" content="{{meta.description}}">
 {% if section in ['admin','search','saved','account'] %}<meta name="robots" content="noindex">{% else %}<link rel="canonical" href="{{base}}{{path}}"><script type="application/ld+json">{{structured|tojson}}</script>{% endif %}
 <link rel="stylesheet" href="/static/site.css"><script defer src="/static/site.js"></script><script defer src="/static/discover.js"></script></head>
 <body class="{{section or 'home'}}">
@@ -42,7 +42,7 @@
 {% elif section=='admin' %}
 
 <aside class="adminMenu" aria-label="管理导航"><strong>管理中心</strong>
-{% for key,label in [('overview','运行概况'),('analytics','数据中心'),('tasks','任务与告警'),('transfer','导入导出'),('audit','操作日志'),('sources','数据源'),('runtime','运行设置'),('quality','采集可用率'),('storage','容量与清理'),('collector','采集与代理'),('content','内容与 AI'),('design','网站与 SEO'),('seo','SEO 与图片'),('members','用户与统计'),('logs','采集日志')] %}<a href="#{{key}}">{{label}}</a>{% endfor %}</aside><div class="adminBody" id="overview"><div class="adminTitle"><h1>站点管理</h1><span>{% if cfg.maintenance=='1' %}维护中 · {% endif %}● 服务已运行 {{health.minutes}} 分钟</span></div>
+{% for key,label in [('overview','运行概况'),('analytics','数据中心'),('tasks','任务与告警'),('transfer','导入导出'),('audit','操作日志'),('sources','数据源'),('runtime','运行设置'),('quality','采集可用率'),('storage','容量与清理'),('collector','采集与代理'),('content','内容与 AI'),('design','网站与 SEO'),('searchTools','搜索优化'),('seo','SEO 与图片'),('members','用户与统计'),('logs','采集日志')] %}<a href="#{{key}}">{{label}}</a>{% endfor %}</aside><div class="adminBody" id="overview"><div class="adminTitle"><h1>站点管理</h1><span>{% if cfg.maintenance=='1' %}维护中 · {% endif %}● 服务已运行 {{health.minutes}} 分钟</span></div>
 <article class="monitor"><strong>自动采集{{'已启用' if health.auto else '已暂停'}}</strong><span>正在采集 {{health.busy}}</span><span>待重试 {{health.retry}}</span><span>数据库 {{health.size}} MB</span><span>磁盘剩余 {{health.free}} GB</span></article>
 {% include 'center.html' %}
 <section class="health">{% for k,name in [('success','采集成功'),('failed','采集失败'),('pending','等待采集'),('disabled','已停用')] %}<button data-state="{{k}}"><strong>{{counts[k]}}</strong>{{name}}</button>{% endfor %}</section>
@@ -61,7 +61,7 @@
 <label>AI 每日请求上限（0 关闭，最多 100）<input type="number" name="quota" min="0" max="100" value="{{cfg.quota or 0}}" required></label>
 <label>分析状态<small>{{cfg.ai_status or '暂无调用记录'}}</small></label>
 <label>敏感词 · 每行一个，最多 100 个<textarea name="blocked" rows="5" maxlength="4000">{{cfg.blocked}}</textarea></label>
-<label>友情链接 · 每行 名称|HTTPS 地址<textarea name="friends" rows="5" placeholder="示例站|https://example.com">{{cfg.friends}}</textarea></label>
+<label>友情链接 · 每行 分类|名称|HTTPS 地址，分类可省略<textarea name="friends" rows="5" placeholder="示例站|https://example.com">{{cfg.friends}}</textarea></label>
 <button class="primary">保存内容设置</button></form>
 <h3>搜索引擎推送</h3><p>手动提交 {{base}} 首页和最近采集的最多 19 个详情页。接口接收后仍需等待搜索引擎决定是否收录。</p>
 <form method="post" id="push"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="push">
@@ -81,6 +81,7 @@
 <label>{{title}}代理<input name="{{k}}_proxy" autocomplete="off" type="password" value="{{cfg.get(k+'_proxy','')}}" placeholder="http(s) 或 socks5"></label>
 <label>{{title}}域名（空格分隔）<textarea name="{{k}}_domains">{{cfg.get(k+'_domains','')}}</textarea></label>{% endfor %}
 <label>广告文案<input name="ad" value="{{cfg.ad}}"></label><label>广告链接<input type="url" name="link" value="{{cfg.link}}"></label><button class="primary">保存配置</button></form></article>
+{% include 'search_tools.html' %}
 <article id="seo"><h3>SEO 与图片</h3>
 <p>站点地址　{{base}} · {{'符合自动推送的地址格式' if seo_stats.site_ok else '自动推送需要设置 HTTPS 域名，请检查 SITE_URL'}}</p>
 <div class="metrics"><div>在榜详情<strong>{{seo_stats.titles}}</strong></div><div>归档天数<strong>{{seo_stats.days}}</strong></div><div>热门话题<strong>{{seo_stats.topics}}</strong></div><div>图片缓存记录<strong>{{seo_stats.media}}</strong></div></div>
@@ -109,9 +110,14 @@
 <div class="links">{% for d in dates %}<a class="{{'chosen' if d==day}}" href="/archive/{{d}}.html">{{d}}</a>{% else %}暂时还没有归档。{% endfor %}</div>
 {% if day %}<div class="links">{% if page>1 %}<a href="?page={{page-1}}">← 上一页</a>{% endif %}第 {{page}} / {{pages}} 页{% if page<pages %}<a href="?page={{page+1}}">下一页 →</a>{% endif %}</div>{% endif %}
 {% elif section=='topics' %}
-<h1>{{title}}</h1><p>根据各平台热榜前三名的重复关键词生成，数字为样本中包含该词的不同标题数，点击查看全站当前报道。</p>
+<h1>{{title}}</h1>
+{% if groups %}<article><h3>热点专题与跨平台对比</h3><div class="links">{% for url,entry in groups.items() %}<a href="{{url}}">{{entry[0]}} · {{entry[1]|length}}</a>{% endfor %}</div></article>{% endif %}
+{% if collection %}<p>从当前各榜前十名抽样，最多 1500 条。名次来自各平台最近一次采集。</p>
+<article>{% for hit in matches %}<a class="match" href="/item/{{hit.id}}/{{hit.uid}}.html"><b>{{hit.rank}}</b><div>{{hit.title}}<small>{{hit.name}} · {{stamp(hit.ts)}}</small></div>↗</a>{% endfor %}</article>
+{% else %}<p>根据各平台热榜前三名的重复关键词生成，数字为样本中包含该词的不同标题数，点击查看全站当前报道。</p>
 <div class="links">{% for t,n in topics.items() %}<a class="{{'chosen' if t==word}}" href="/topic/{{t|urlencode}}.html">{{t}} · {{n}}</a>{% else %}暂时没有重复话题。{% endfor %}</div>
 {% if word %}<button class="watchNow" data-word="{{word}}">订阅「{{word}}」</button><article><h3>当前在榜 · {{matches|length}} 条</h3>{% for hit in matches %}<a class="match" href="/item/{{hit.id}}/{{hit.uid}}.html"><b>{{hit.rank}}</b><div>{{hit.title}}<small>{{hit.name}} · {{stamp(hit.ts)}}</small></div>↗</a>{% endfor %}</article>{% endif %}
+{% endif %}
 {% elif item %}
 <article class="detail"><a href="/board/{{board.id}}">{{board.name}} ›</a><h1>{{item.title}}</h1><div class="links"><button id="poster" data-brand="{{brand}}" data-source="{{board.name}}" data-rank="{{points[-1][2]}}" data-date="{{stamp(points[-1][0],'%Y-%m-%d %H:%M')}}">下载分享海报</button><button id="shareLink">分享链接</button></div>{% if picture and cfg.images in ['local','r2'] %}<img class="cover" src="/image/{{board.id}}/{{item.uid}}" alt="{{item.title}}" loading="lazy" referrerpolicy="no-referrer">{% endif %}<p>{{item.text}}</p>{% if item.url %}<a class="primary" rel="noopener noreferrer" target="_blank" href="{{item.url}}">查看原文 ↗</a>{% endif %}
 {% if insight %}<section class="insight"><h2>AI 热点解读</h2><small>根据采集材料自动生成，未经核实，请以原文为准。</small><p>{{insight}}</p></section>{% endif %}
@@ -179,5 +185,5 @@
 {% if cfg.ad and cfg.link and section!='admin' %}<a class="ad" href="{{cfg.link}}" rel="sponsored nofollow">广告　{{cfg.ad}} ↗</a>{% endif %}
 {% if cards and section %}<section class="grid">{% for b in cards %}{{card(b)}}{% endfor %}</section>{% endif %}
 {% if group %}<div class="links">{% if page>1 %}<a href="?scope={{scope}}&cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page-1}}">← 上一页</a>{% endif %}第 {{page}} / {{(group|length+7)//8}} 页{% if group|length>page*8 %}<a href="?scope={{scope}}&cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page+1}}">下一页 →</a>{% endif %}</div>{% endif %}
-{% if friends and not section %}<div class="links friends">友情链接{% for name,link in friends %}<a href="{{link}}" rel="noopener" target="_blank">{{name}}</a>{% endfor %}</div>{% endif %}</main><footer class="foot">{{brand}} · 独立部署版{% if cfg.icp %}　<a href="https://beian.miit.gov.cn/" rel="nofollow">{{cfg.icp}}</a>{% endif %}　<a href="https://github.com/52fenxiangba/whatshot/tree/web-site">GitHub</a>　<a href="/archive">每日归档</a><a href="/topics">热门话题</a><a href="/sitemap.xml">站点地图</a></footer>{% if section!='admin' %}<div class="dock" role="navigation" aria-label="手机快捷导航">{% for path,label in [('/','首页'),('/events','热点'),('/news','热榜'),('/search','搜索'),('/account','我的')] %}<a href="{{path}}">{{label}}</a>{% endfor %}</div>{% endif %}</body></html>
+{% if friends and not section %}{% for category,links in friends.items() %}<div class="links friends">{{category}}{% for name,link in links %}<a href="{{link}}" rel="noopener" target="_blank">{{name}}</a>{% endfor %}</div>{% endfor %}{% endif %}</main><footer class="foot">{{brand}} · 独立部署版{% if cfg.icp %}　<a href="https://beian.miit.gov.cn/" rel="nofollow">{{cfg.icp}}</a>{% endif %}　<a href="https://github.com/52fenxiangba/whatshot/tree/web-site">GitHub</a>　<a href="/archive">每日归档</a><a href="/topics">热门话题</a><a href="/sitemap.xml">站点地图</a></footer>{% if section!='admin' %}<div class="dock" role="navigation" aria-label="手机快捷导航">{% for path,label in [('/','首页'),('/events','热点'),('/news','热榜'),('/search','搜索'),('/account','我的')] %}<a href="{{path}}">{{label}}</a>{% endfor %}</div>{% endif %}</body></html>
 

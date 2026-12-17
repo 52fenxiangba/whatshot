@@ -133,7 +133,7 @@ def days():
     return result
 
 def extra_paths():
-    return ['/archive','/topics']+['/archive/'+d+'.html' for d in days()]+['/topic/'+t+'.html' for t in terms()]
+    return ['/archive']+['/archive/'+d+'.html' for d in days()]
 
 async def archive(request:Request,day:str='',page:int=1):
     dates=days()
@@ -160,7 +160,7 @@ async def topic(request:Request,word:str=''):
     matches=w.rows("""select h.*,s.name from headlines h join sources s using(id)
         where enabled=1 and instr(folded,?)>0 order by ts desc,rank limit 80""",word.casefold()) if word else []
     return w.render(request,(word+' 相关热点与榜单' if word else '热门话题'),'topics',
-                    word=word,topics=cloud,matches=matches,cfg=w.settings())
+                    word=word,topics=cloud,groups=w.search_tools.collections() if not word else {},matches=matches,cfg=w.settings())
 
 def related(item):
     title=item['title'].casefold()
@@ -194,7 +194,7 @@ def metadata(req,title,section,ctx):
         crumbs.extend([(w.nav[section],'/'+section),(b['name'],'/board/'+b['id'])])
     elif ctx.get('board'):
         crumbs.append((w.nav[section],'/'+section))
-    elif ctx.get('word'):
+    elif ctx.get('word') or ctx.get('collection'):
         crumbs.append(('热门话题','/topics'))
     elif ctx.get('day'):
         crumbs.append(('每日热榜归档','/archive'))
@@ -215,16 +215,19 @@ def metadata(req,title,section,ctx):
         data['mainEntity']={'@type':'ItemList','itemListElement':[
             {'@type':'ListItem','position':i,'name':r['title'],'url':w.base+'/item/'+r['id']+'/'+r['uid']+'.html'}
             for i,r in enumerate(ctx['matches'],1)]}
-    return dict(path=path,crumbs=crumbs,structured=data)
+    return dict(path=path,crumbs=crumbs,structured=data,meta=w.search_tools.meta(title,section,ctx))
 
 def dashboard():
-    return dict(site_ok=bool(re.fullmatch(r'https://[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}',w.base)),
+    stats=dict(site_ok=bool(re.fullmatch(r'https://[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}',w.base)),
                 submitted=w.rows('select engine,count(*) n from delivered group by engine'),
                 media=w.db.execute('select count(*) from media_cache').fetchone()[0],
                 bots=w.rows("""select bot,sum(n) n from crawlers where day>=date('now','localtime','-6 days')
                         group by bot order by n desc"""),
                 titles=w.db.execute('select count(*) from headlines join sources using(id) where enabled=1').fetchone()[0],
                 topics=len(terms()),days=len(days()),r2=r2_ready())
+
+    stats.update(w.search_tools.dashboard(stats))
+    return stats
 
 def save(f):
     mode=f['images']
@@ -246,9 +249,22 @@ async def scheduled():
     now=int(time.time())
     cfg=w.settings()
     for engine in ('baidu','bing'):
-        if cfg.get('auto_'+engine)!='1' or now-int(cfg.get('last_'+engine,0))<int(cfg.get('push_hours',24))*3600:
+        retry=int(cfg.get('retry_'+engine,0))
+        delay=(900 if retry==1 else 3600) if retry else int(cfg.get('push_hours',24))*3600
+        if cfg.get('auto_'+engine)!='1' or now-int(cfg.get('last_'+engine,0))<delay:
             continue
-        entries=w.rows("""select h.id,h.uid from headlines h join sources s using(id)
+        if retry:
+            import json
+            last=w.db.execute("select paths from push_log where engine='baidu' and kind!='手动' order by seq desc limit 1").fetchone()
+            ids=[path.split('/')[-1][:-5] for path in json.loads(last[0])] if last else []
+            entries=w.rows("select h.id,h.uid from headlines h join sources s using(id) where enabled=1 and h.uid in ("+
+                ','.join('?' for _ in ids)+")",*ids)
+            if not entries:
+                with w.db:
+                    w.db.execute("delete from settings where k='retry_baidu'")
+                continue
+        else:
+            entries=w.rows("""select h.id,h.uid from headlines h join sources s using(id)
                  where enabled=1 and not exists(select 1 from delivered d where d.engine=? and d.uid=h.uid)
                  order by ts desc,rank limit 20""",engine)
         if not entries:
@@ -256,13 +272,21 @@ async def scheduled():
         w.status('auto_status_'+engine,'请求中')
         with w.db:
             w.db.execute('insert or replace into settings values(?,?)',('last_'+engine,str(now)))
+        paths=[f"/item/{x['id']}/{x['uid']}.html" for x in entries]
+        success=False
         try:
-            msg=await content.push(engine,w.base,[f"/item/{x['id']}/{x['uid']}.html" for x in entries])
-            if engine=='bing' or msg.startswith('百度返回成功 '+str(len(entries))+' /'):
+            msg=await content.push(engine,w.base,paths)
+            success=engine=='bing' or msg.startswith('百度返回成功 '+str(len(entries))+' /')
+            if success:
                 with w.db:
                     w.db.executemany('insert or replace into delivered values(?,?,?)',[(engine,x['uid'],now) for x in entries])
         except (ValueError,KeyError,TypeError,httpx.HTTPError):
             msg='推送失败，请检查配置与网络'
+        w.search_tools.log_push(engine,'重试 '+str(retry) if retry else '自动',paths,msg)
+        if engine=='baidu':
+            with w.db:
+                w.db.execute('insert or replace into settings values(?,?)',
+                    ('retry_baidu',str(0 if success or retry>=2 else retry+1)))
         w.status('auto_status_'+engine,msg)
 
 async def jobs():
@@ -271,6 +295,7 @@ async def jobs():
             await scheduled()
             now=int(time.time())
             with w.db:
+                w.db.execute('delete from seen_items where ts<?',(now-7776000,))
                 w.db.execute('delete from delivered where ts<?',(now-2592000,))
                 w.db.execute("delete from crawlers where day<date('now','-90 days')")
                 for row in w.rows('select hash from media_cache where ts<? limit 100',now-604800):

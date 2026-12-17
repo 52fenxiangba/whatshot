@@ -175,3 +175,9 @@ body:not(.admin){padding-bottom:calc(62px + env(safe-area-inset-bottom))}
 #pickedList span{flex:1;overflow-wrap:anywhere}
 #pickedList button{margin:2px;padding:10px 13px}
 #myBoards .mini a{overflow-wrap:anywhere}
+
+#searchTools details{width:100%;padding:10px 0;border-bottom:1px solid var(--line)}
+#searchTools summary{cursor:pointer;font-weight:600}
+#searchTools .metaFields label{display:grid;gap:6px;margin:12px 0}
+#searchTools form>label{width:100%}
+#searchTools textarea{width:100%}

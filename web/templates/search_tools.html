@@ -1,0 +1,24 @@
+<article id="searchTools">
+<h3>搜索优化 · 配置评分 {{seo_stats.score}} / 100</h3>
+<p>每项 10 分，仅检查本站配置和数据，不代表搜索排名或收录。</p>
+<div class="links">{% for label,ok in seo_stats.checks %}<span class="{{'live' if ok}}">{{'✓' if ok else '待完善'}} {{label}}</span>{% endfor %}</div>
+<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="metadata">
+<p>首页在<a class="live" href="#design">网站设置</a>编辑。栏目留空沿用默认值。详情支持 {title}、{brand}、{source}、{rank}、{date}、{summary}。</p>
+{% for section,label in seo_stats.sections.items() %}
+<details class="metaFields"><summary>{{label}}</summary>
+{% for field,name in [('title','标题'),('keywords','关键词'),('description','描述')] %}
+{% set key='meta_'~section~'_'~field %}<label>{{name}}<input name="{{key}}" value="{{cfg.get(key,'')}}" maxlength="{{seo_stats.fields[field]}}"></label>
+{% endfor %}</details>{% endfor %}
+<label>专题 · 每行 标识|标题|关键词，最多 20 个。标识为小写英文、数字或短横线。每组 1–6 个词，用英文逗号分隔。
+<textarea name="features" rows="4" placeholder="tech|科技动态|人工智能,芯片">{{cfg.features}}</textarea></label>
+<label>每份详情地图网址数<select name="shard">{% for n in [1000,5000,10000] %}<option {{'selected' if cfg.get('shard','10000')|int==n}}>{{n}}</option>{% endfor %}</select></label>
+<button class="primary">保存搜索设置</button></form>
+<div class="links"><a href="/topics">专题预览</a><a href="/sitemap/topics.xml">话题地图</a></div>
+<h3>详情死链检查</h3>
+<p>复核曾成功访问、记录快照已过期且当前不在榜的详情，每次最多 100 个候选。请人工复查文件后再提交。</p>
+<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><button name="action" value="dead">检查并下载 dead-links.txt</button></form>
+<h3>最近 30 批推送</h3><div class="rateList">
+{% for r in seo_stats.pushes %}<details><summary>{{stamp(r.ts)}} · {{r.engine}} · {{r.kind}} · {{r.msg}}</summary><small>{{r.paths}}</small></details>{% else %}暂无提交{% endfor %}</div>
+<h3>最近 50 次蜘蛛请求</h3><small>按 User-Agent 匹配，未验证来源。仅记录路径，不记录查询参数。</small>
+<div class="rateList">{% for r in seo_stats.spiders %}<div class="rankEntry"><span>{{stamp(r.ts)}} · {{r.bot}} · {{r.path}}</span><b>{{r.code}}</b></div>{% else %}暂无记录{% endfor %}</div>
+</article>

@@ -1,5 +1,5 @@
 import sys
-from web import content, members, seo, ops, center
+from web import content, members, seo, ops, center, search_tools
 import zlib, shutil, unicodedata
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
 from contextlib import asynccontextmanager, suppress
@@ -263,7 +263,10 @@ def stamp(t,fmt='%m-%d %H:%M'):
 templates.globals.update(modules=modules,icons=icons,layout=layout,stamp=stamp,nav=nav,base=base)
 
 def render(req,title,section='',**ctx):
-    ctx['friends']=json.loads(ctx['cfg'].get('links','[]'))
+    ctx['friends']={}
+    categories=json.loads(ctx['cfg'].get('link_categories','{}'))
+    for name,url in json.loads(ctx['cfg'].get('links','[]')):
+        ctx['friends'].setdefault(categories.get(url,'友情链接'),[]).append((name,url))
     body=templates.get_template('page.html').render(title=title,section=section,**seo.metadata(req,title,section,ctx),**ctx)
     return HTMLResponse(body,headers={'X-Frame-Options':'DENY','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'"})
 
@@ -280,14 +283,14 @@ def find(key):
 # Bound concurrent history scans and leave the request loop free for other pages.
 trend_slots=asyncio.Semaphore(2)
 
-def disk_trend(key,uid):
+def disk_trend(key,uid,include_hidden=False):
     connection=sqlite3.connect(Path(database).resolve().as_uri()+'?mode=ro',uri=True)
     try:
-        return read_trend(connection,key,uid)
+        return read_trend(connection,key,uid,include_hidden)
     finally:
         connection.close()
 
-def read_trend(connection,key,uid):
+def read_trend(connection,key,uid,include_hidden=False):
     item=None
     points=[]
     metric=None
@@ -296,7 +299,8 @@ def read_trend(connection,key,uid):
         raw=zlib.decompress(r[1]) if isinstance(r[1],bytes) else r[1].encode()
         if uid.encode() not in raw:
             continue
-        for rank,x in enumerate(allowed(json.loads(raw)),1):
+        entries=json.loads(raw)
+        for rank,x in enumerate(entries if include_hidden else allowed(entries),1):
             if x['uid']==uid:
                 if item is None:
                     item=x
@@ -345,6 +349,7 @@ async def board(request:Request,key:str,uid:str='',ts:int=0):
         raise HTTPException(404)
     note=db.execute('select body from insights where uid=?',(uid,)).fetchone()
     insight=note[0] if note and visible({'text':note[0]}) else ''
+    request.state.snapshot_time=points[0][0]
     members.remember(request,s,item)
     return render(request,item['title'],s['section'],board=b,item=item,related=seo.related(item),picture=seo.cover(item) and any(x['uid']==uid for x in b['entries']),points=points[::-1],
                   best=min(p[2] for p in points),metric=metric,insight=insight,cfg=settings())
@@ -384,18 +389,20 @@ def sitemap_paths():
 @app.get('/sitemap.xml')
 async def sitemap():
     n=db.execute('select count(*) from headlines join sources using(id) where enabled=1').fetchone()[0]
-    return xml_links(['/sitemap/boards.xml']+[f'/sitemap/{i}.xml' for i in range(1,(n+9999)//10000+1)],True)
+    size=int(settings().get('shard',10000))
+    return xml_links(['/sitemap/boards.xml','/sitemap/topics.xml']+[f'/sitemap/{i}.xml' for i in range(1,(n+size-1)//size+1)],True)
 
 @app.get('/sitemap/boards.xml')
 async def boards_map():
     return xml_links(sitemap_paths()+seo.extra_paths())
 
-@app.get('/sitemap/{number}.xml')
+@app.get('/sitemap/{number:int}.xml')
 async def items_map(number:int):
     if not 1<=number<=100000:
         raise HTTPException(404)
+    size=int(settings().get('shard',10000))
     result=rows('''select h.id,h.uid from headlines h join sources using(id)
-        where enabled=1 order by h.id,h.rank limit 10000 offset ?''',(number-1)*10000)
+        where enabled=1 order by h.id,h.rank limit ? offset ?''',size,(number-1)*size)
     if not result:
         raise HTTPException(404)
     return xml_links(['/item/'+r['id']+'/'+r['uid']+'.html' for r in result])
@@ -441,6 +448,10 @@ async def admin(request:Request):
 async def admin_action(f):
     global blocked
     try:
+        if f.get('action')=='metadata':
+            return search_tools.save(f)
+        if f.get('action')=='dead':
+            return await search_tools.dead()
         if f.get('action') in ('tasks','export','import'):
             return await center.handle(f)
         if f.get('action') in ('runtime','purge','history','images'):
@@ -457,10 +468,18 @@ async def admin_action(f):
             if not 0<=limit<=100 or len(f['blocked'])>4000 or len(terms(f['blocked']))>100:
                 raise ValueError
             friends=[]
+            categories={}
             for line in f['friends'].splitlines():
                 if not line.strip():
                     continue
-                name,link=map(str.strip,line.split('|',1))
+                parts=[x.strip() for x in line.split('|',2)]
+                if len(parts)==3 and not parts[1].startswith('https://'):
+                    group,name,link=parts
+                    if not 1<=len(group)<=24:
+                        raise ValueError
+                    categories[link]=group
+                else:
+                    name,link=map(str.strip,line.split('|',1))
                 if not name or not safe(link) or not link.startswith('https://') or len(line)>500:
                     raise ValueError
                 friends.append((name,link))
@@ -468,7 +487,7 @@ async def admin_action(f):
                 raise ValueError
             old=blocked
             values=dict(quota=str(limit),blocked=f['blocked'],friends=f['friends'],
-                        links=json.dumps(friends,ensure_ascii=False))
+                        link_categories=json.dumps(categories,ensure_ascii=False),links=json.dumps(friends,ensure_ascii=False))
             try:
                 with db:
                     db.executemany('insert or replace into settings values(?,?)',values.items())
@@ -488,6 +507,7 @@ async def admin_action(f):
                 msg=await content.push(f['engine'],base,paths)
             except (httpx.HTTPError,ValueError,KeyError,TypeError):
                 msg='提交失败，请检查站点域名、凭据和网络'
+            search_tools.log_push(f['engine'] if f['engine'] in ('baidu','bing') else '未知','手动',paths,msg)
             status('push_status',msg)
         elif f.get('action')=='batch':
             ids=json.loads(f['ids'])
@@ -652,6 +672,7 @@ seo.install(sys.modules[__name__])
 members.install(sys.modules[__name__])
 ops.install(sys.modules[__name__])
 center.install(sys.modules[__name__])
+search_tools.install(sys.modules[__name__])
 
 @app.get('/discover/suggest')
 async def suggest(q:str='',scope:str='',boards:bool=False):

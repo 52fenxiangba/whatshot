@@ -307,6 +307,8 @@ def install(module):
     @w.app.middleware('http')
     async def traffic(request,call_next):
         response=await call_next(request)
+        if request.method=='GET':
+            w.search_tools.track(request,response.status_code)
         if request.method=='GET' and response.status_code==200 and response.headers.get('content-type','').startswith('text/html'):
             page=request.url.path.strip('/').split('/')[0] or 'home'
             if page not in ('admin','account'):
