@@ -221,3 +221,9 @@ for(const img of document.querySelectorAll("img.platform")){
 }
 
 if($("#push"))$("#push").onsubmit=e=>{if(!confirm(e.submitter.textContent+"，确认提交本站公开网址？"))e.preventDefault()}
+
+const coverImage=document.querySelector("img.cover")
+if(coverImage){
+ coverImage.onerror=()=>{coverImage.hidden=true}
+ if(coverImage.complete&&!coverImage.naturalWidth)coverImage.hidden=true
+}

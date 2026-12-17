@@ -33,7 +33,8 @@ async def check():
             await w.collect(s)
         b=w.snapshot(s)
         w.db.execute('insert into history values(?,?,?)',(s['id'],b['ts']-60,json.dumps([dict(b['entries'][0],hot=20)])))
-        item='/item/'+s['id']+'/'+b['entries'][0]['uid']
+        item='/item/'+s['id']+'/'+b['entries'][0]['uid']+'.html'
+        assert (await c.get(item[:-5])).status_code==301
         assert '20, 1]' in (await c.get(item)).text
         assert '42, 1]' in (await c.get(item)).text
         assert (await c.get('/api/'+s['id'])).json()['data'][0]['hot']==42

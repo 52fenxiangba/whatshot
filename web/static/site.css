@@ -100,3 +100,11 @@ h3 .follow[aria-pressed=true]{background:var(--accent);color:white}
 .memberRow{padding:10px;border-top:1px solid var(--line);margin:0}
 .memberRow button{margin-left:auto}
 @media(max-width:540px){.signin{padding:22px}.account .row small{font-size:11px}.memberRow{gap:6px}.account article{padding:14px}h3 .follow{padding:6px 9px;font-size:12px}}
+
+.crumbs{display:flex;align-items:center;gap:9px;color:var(--mut);font-size:14px;margin:0 0 20px;white-space:nowrap;overflow:hidden}
+.crumbs span,.crumbs a{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.crumbs a{flex-shrink:0;max-width:34%}
+.cover{display:block;max-width:100%;max-height:390px;margin:18px auto;object-fit:contain;border-radius:14px}
+.related{margin-top:20px}
+.foot{flex-wrap:wrap}
+.boards main>.crumbs+.links{margin-top:0}

@@ -1,5 +1,5 @@
 import sys
-from web import content, members
+from web import content, members, seo
 import zlib, shutil, unicodedata
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
 from contextlib import asynccontextmanager, suppress
@@ -115,7 +115,7 @@ def safe(url):
     except ValueError:
         return False
 
-async def rss_input(url):
+async def public_bytes(url):
     u=urlsplit(url)
     if not safe(url) or u.scheme!='https' or u.port not in (None,443):
         raise ValueError('只允许 HTTPS')
@@ -130,7 +130,11 @@ async def rss_input(url):
             async for part in r.aiter_raw():
                 data.extend(part)
                 if len(data)>2000000:
-                    raise ValueError('RSS 过大')
+                    raise ValueError('响应过大')
+    return bytes(data)
+
+async def rss_input(url):
+    data=await public_bytes(url)
     return [x.model_dump(mode='json') for x in parse_feed(data.decode('utf8'),limit=50)]
 
 def index_titles(key,ts,items):
@@ -224,10 +228,14 @@ async def scheduler():
 @asynccontextmanager
 async def lifespan(app):
     sync_titles()
+    seo_task=asyncio.create_task(seo.jobs())
     maintenance=asyncio.create_task(members.maintenance())
     ai_task=asyncio.create_task(ai_loop())
     task=asyncio.create_task(scheduler()) if os.getenv('COLLECT','1')=='1' else None
     yield
+    seo_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await seo_task
     maintenance.cancel()
     with suppress(asyncio.CancelledError):
         await maintenance
@@ -251,7 +259,7 @@ templates.globals.update(modules=modules,icons=icons,layout=layout,stamp=stamp,n
 
 def render(req,title,section='',**ctx):
     ctx['friends']=json.loads(ctx['cfg'].get('links','[]'))
-    body=templates.get_template('page.html').render(title=title,section=section,path=req.url.path+("?" + req.url.query if req.url.query and not req.url.query.startswith("ts=") else ""),**ctx)
+    body=templates.get_template('page.html').render(title=title,section=section,**seo.metadata(req,title,section,ctx),**ctx)
     return HTMLResponse(body,headers={'X-Frame-Options':'DENY','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'"})
 
 def snapshot(s,ts=0):
@@ -293,7 +301,7 @@ def read_trend(connection,key,uid):
     return item,points,metric
 
 @app.get('/board/{key}')
-@app.get('/item/{key}/{uid}')
+@app.get('/item/{key}/{uid}.html')
 async def board(request:Request,key:str,uid:str='',ts:int=0):
     s=find(key)
     if not uid and not ts and not s['attempt'] and os.getenv('COLLECT','1')=='1' and len(locks)<8:
@@ -333,8 +341,15 @@ async def board(request:Request,key:str,uid:str='',ts:int=0):
     note=db.execute('select body from insights where uid=?',(uid,)).fetchone()
     insight=note[0] if note and visible({'text':note[0]}) else ''
     members.remember(request,s,item)
-    return render(request,item['title'],s['section'],board=b,item=item,points=points[::-1],
+    return render(request,item['title'],s['section'],board=b,item=item,related=seo.related(item),picture=seo.cover(item) and any(x['uid']==uid for x in b['entries']),points=points[::-1],
                   best=min(p[2] for p in points),metric=metric,insight=insight,cfg=settings())
+
+@app.get('/item/{key}/{uid}')
+async def legacy_item(key:str,uid:str):
+    find(key)
+    if not re.fullmatch('[a-f0-9]{20}',uid):
+        raise HTTPException(404)
+    return RedirectResponse('/item/'+quote(key)+'/'+uid+'.html',301)
 
 @app.get('/api/{key}')
 @app.get('/rss/{key}')
@@ -349,7 +364,7 @@ async def export(request:Request,key:str):
     for x in reversed(b['entries']):
         e=f.add_entry()
         e.title(x['title'])
-        e.link(href=x['url'] or base+'/item/'+key+'/'+x['uid'])
+        e.link(href=x['url'] or base+'/item/'+key+'/'+x['uid']+'.html')
         e.guid(x['uid'],permalink=False)
     return Response(f.rss_str(),media_type='application/rss+xml')
 
@@ -368,7 +383,7 @@ async def sitemap():
 
 @app.get('/sitemap/boards.xml')
 async def boards_map():
-    return xml_links(sitemap_paths())
+    return xml_links(sitemap_paths()+seo.extra_paths())
 
 @app.get('/sitemap/{number}.xml')
 async def items_map(number:int):
@@ -378,7 +393,7 @@ async def items_map(number:int):
         where enabled=1 order by h.id,h.rank limit 10000 offset ?''',(number-1)*10000)
     if not result:
         raise HTTPException(404)
-    return xml_links(['/item/'+r['id']+'/'+r['uid'] for r in result])
+    return xml_links(['/item/'+r['id']+'/'+r['uid']+'.html' for r in result])
 
 @app.get('/robots.txt')
 async def robots():
@@ -404,11 +419,15 @@ async def admin(request:Request):
             db.execute('pragma page_size').fetchone()[0]/2**20,1),
             retry=db.execute('select count(*) from retries join sources using(id) where enabled=1 and next_ts>0').fetchone()[0],
             auto=os.getenv('COLLECT','1')=='1')
-        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),counts=counts,ops=members.dashboard(request.query_params.get('user','')[:24]),cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
+        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),counts=counts,seo_stats=seo.dashboard(),ops=members.dashboard(request.query_params.get('user','')[:24]),cfg={'proxy':config.ROUTE_PROXY or '{}',**settings()},catalog=sources(True),csrf=csrf)
     f=await request.form()
     if f.get('csrf')!=csrf:
         raise HTTPException(403)
     try:
+        if f.get('action')=='seo':
+            seo.save(f)
+            public_cache.clear()
+            return RedirectResponse('/admin#seo',303)
         if f.get('action')=='member':
             members.toggle(int(f['mid']),f['enabled'])
             return RedirectResponse('/admin#members',303)
@@ -443,7 +462,7 @@ async def admin(request:Request):
         elif f.get('action')=='push':
             links=rows('''select h.id,h.uid from headlines h join sources s using(id)
                     where enabled=1 order by h.ts desc,h.rank,h.id limit 19''')
-            paths=['/']+['/item/'+x['id']+'/'+x['uid'] for x in links]
+            paths=['/']+['/item/'+x['id']+'/'+x['uid']+'.html' for x in links]
             try:
                 msg=await content.push(f['engine'],base,paths)
             except (httpx.HTTPError,ValueError,KeyError,TypeError):
@@ -505,7 +524,7 @@ async def admin(request:Request):
                     if 'seconds' in f:
                         db.execute('insert or replace into preferences values(?,?,?)',(key,seconds,int('pinned' in f)))
     except (ValueError,KeyError,TypeError,OverflowError):
-        raise HTTPException(400,'请检查表单，链接须符合地址要求，独立间隔为 0 或 300 至 86400 秒，敏感词最多 100 个')
+        raise HTTPException(400,'请检查表单、R2 和推送凭据，链接须符合地址要求，独立间隔为 0 或 300 至 86400 秒，敏感词最多 100 个')
     public_cache.clear()
     if f.get('action') in ('content','push'):
         return RedirectResponse('/admin#content',303)
@@ -596,6 +615,7 @@ async def ai_loop():
             status('ai_status','调用失败 · '+type(exc).__name__)
         await asyncio.sleep(300)
 
+seo.install(sys.modules[__name__])
 members.install(sys.modules[__name__])
 
 @app.get('/{verification}.txt')

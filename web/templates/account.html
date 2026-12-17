@@ -20,7 +20,7 @@
 <form method="post">{{token('code')}}<input required name="email" type="email" placeholder="邮箱地址"><button>发送验证码</button></form>
 <form method="post">{{token('verify')}}<input required name="code" autocomplete="one-time-code" placeholder="10 分钟内有效"><button>验证并启用</button></form>
 {% else %}<p>站点暂未配置发信服务，仍可使用站内提醒。</p>{% endif %}</article></div>
-<article id="inbox"><h3>最近提醒</h3>{% for r in alerts %}<a class="row" href="/item/{{r.id}}/{{r.uid}}">{{r.title}}<small>{{stamp(r.ts)}}</small></a>{% else %}<p>暂无匹配内容</p>{% endfor %}</article>
-<article id="recent"><h3>浏览历史</h3>{% for r in visits %}<a class="row" href="{{('/item/'+r.id+'/'+r.uid) if r.uid else '/board/'+r.id}}">{{r.title}}<small>{{stamp(r.ts)}}</small></a>{% else %}<p>暂无浏览记录</p>{% endfor %}{% if visits %}<form method="post">{{token('clear')}}<button>清空历史</button></form>{% endif %}</article>
+<article id="inbox"><h3>最近提醒</h3>{% for r in alerts %}<a class="row" href="/item/{{r.id}}/{{r.uid}}.html">{{r.title}}<small>{{stamp(r.ts)}}</small></a>{% else %}<p>暂无匹配内容</p>{% endfor %}</article>
+<article id="recent"><h3>浏览历史</h3>{% for r in visits %}<a class="row" href="{{('/item/'+r.id+'/'+r.uid+'.html') if r.uid else '/board/'+r.id}}">{{r.title}}<small>{{stamp(r.ts)}}</small></a>{% else %}<p>暂无浏览记录</p>{% endfor %}{% if visits %}<form method="post">{{token('clear')}}<button>清空历史</button></form>{% endif %}</article>
 <h2 id="followed">关注榜单</h2><div class="links">{% for b in following %}<a href="/board/{{b.id}}">{{b.name}}</a>{% else %}<a href="/news">去热榜添加关注 →</a>{% endfor %}</div>
 {% endif %}

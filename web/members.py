@@ -98,7 +98,7 @@ async def deliver():
                        join sources using(id) where pending=1 and notify=1 and members.enabled=1 and sources.enabled=1 and email!='' limit 20"""):
         hits=w.rows('''select alerts.* from alerts join sources using(id)
                    where mid=? and enabled=1 and pending=1 order by ts desc limit 20''',m['mid'])
-        lines=[r['title']+'\n'+w.base+'/item/'+quote(r['id'])+'/'+r['uid'] for r in hits if w.visible(r)]
+        lines=[r['title']+'\n'+w.base+'/item/'+quote(r['id'])+'/'+r['uid']+'.html' for r in hits if w.visible(r)]
         if lines:
             if not w.db.execute('select 1 from members where mid=? and enabled=1 and notify=1 and email=?',(m['mid'],m['email'])).fetchone():
                 continue
@@ -310,6 +310,7 @@ def install(module):
             page=request.url.path.strip('/').split('/')[0] or 'home'
             if page not in ('admin','account'):
                 with w.db:
+                    w.seo.track(request)
                     w.db.execute('insert into views values(?,?,1) on conflict(day,page) do update set n=n+1',
                                  (datetime.now().date().isoformat(),page))
         return response
