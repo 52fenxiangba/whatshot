@@ -1,5 +1,5 @@
 import sys
-from web import content, members, seo, ops
+from web import content, members, seo, ops, center
 import zlib, shutil, unicodedata
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
 from contextlib import asynccontextmanager, suppress
@@ -155,6 +155,7 @@ def sync_titles():
                 index_titles(r['id'],r['latest'],snapshot(r)['entries'])
 
 def record(key,now,start,total,error=''):
+    center.record(now,error)
     db.execute('insert into attempts(id,ts,duration,total,error) values(?,?,?,?,?)',
                (key,now,round((time.monotonic()-start)*1000),total,error))
     if error:
@@ -220,9 +221,10 @@ async def scheduler():
                     db.execute('delete from headlines where ts<?',(now-2592000,))
                     db.execute('delete from history where ts<?',(now-2592000,))
                 cleanup=now+3600
-            interval=int(settings().get('interval',1800))
+            cfg=settings()
+            interval=int(cfg.get('interval',1800))
             free=max(0,ops.concurrency-len(locks))
-            due=ops.due(now,interval) if free else []
+            due=ops.due(now,interval) if free and cfg.get('schedule','1')=='1' else []
             pending=[s for s in due if s['id'] not in locks]
             for source in pending[:free]:
                 workers.create_task(collect(source))
@@ -307,7 +309,7 @@ def read_trend(connection,key,uid):
 @app.get('/item/{key}/{uid}.html')
 async def board(request:Request,key:str,uid:str='',ts:int=0):
     s=find(key)
-    if not uid and not ts and not s['attempt'] and os.getenv('COLLECT','1')=='1' and len(locks)<ops.concurrency:
+    if not uid and not ts and not s['attempt'] and center.collecting() and len(locks)<ops.concurrency:
         await collect(s)
     if not 0<=ts<=9999999999:
         raise HTTPException(400,'时间无效')
@@ -410,7 +412,6 @@ def auth(user=Depends(HTTPBasic())):
 
 @app.api_route('/admin',methods=['GET','POST'],dependencies=[Depends(auth)])
 async def admin(request:Request):
-    global blocked
     if request.method=='GET':
         counts=rows('''select count(*) total,sum(enabled=0) disabled,
             sum(enabled=1 and attempt=0) pending,
@@ -421,12 +422,27 @@ async def admin(request:Request):
             free=round(shutil.disk_usage('data').free/2**30,1),size=round(db.execute('pragma page_count').fetchone()[0]*
             db.execute('pragma page_size').fetchone()[0]/2**20,1),
             retry=db.execute('select count(*) from retries join sources using(id) where enabled=1 and next_ts>0').fetchone()[0],
-            auto=os.getenv('COLLECT','1')=='1')
-        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),counts=counts,seo_stats=seo.dashboard(),ops=members.dashboard(request.query_params.get('user','')[:24]),runtime=ops.dashboard(),cfg={'proxy':ops.original,**settings()},catalog=sources(True),csrf=csrf)
-    f=await request.form()
-    if f.get('csrf')!=csrf:
-        raise HTTPException(403)
+            auto=center.collecting())
+        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),counts=counts,seo_stats=seo.dashboard(),ops=members.dashboard(request.query_params.get('user','')[:24]),imported=request.query_params.get("imported")=="1",center=center.dashboard(),runtime=ops.dashboard(),cfg={'proxy':ops.original,**settings()},catalog=sources(True),csrf=csrf)
+    async with request.form() as f:
+        if f.get('csrf')!=csrf:
+            raise HTTPException(403)
+        try:
+            response=await admin_action(f)
+        except HTTPException as exc:
+            center.log(f.get('action'),exc.status_code)
+            raise
+        except Exception:
+            center.log(f.get('action'),500)
+            raise
+        center.log(f.get('action'),response.status_code)
+        return response
+
+async def admin_action(f):
+    global blocked
     try:
+        if f.get('action') in ('tasks','export','import'):
+            return await center.handle(f)
         if f.get('action') in ('runtime','purge','history','images'):
             return await ops.handle(f)
         if f.get('action')=='seo':
@@ -633,6 +649,7 @@ async def ai_loop():
 seo.install(sys.modules[__name__])
 members.install(sys.modules[__name__])
 ops.install(sys.modules[__name__])
+center.install(sys.modules[__name__])
 
 @app.get('/{verification}.txt')
 async def verification_file(verification:str):

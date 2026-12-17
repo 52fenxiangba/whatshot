@@ -122,6 +122,7 @@ async def maintenance():
                            ('alerts','ts',now()-2592000),('visits','ts',now()-2592000)]:
                         w.db.execute(f'delete from {table} where {field}<?',(deadline,))
                     w.db.execute("delete from views where day<date('now','-90 days')")
+                w.center.maintain()
                 if w.database!=':memory:' and os.getenv('BACKUP_KEEP','3')!='0':
                     saved=await asyncio.to_thread(backup.backup,w.database)
                     w.status('last_backup',saved.name)
@@ -311,6 +312,7 @@ def install(module):
             if page not in ('admin','account'):
                 with w.db:
                     w.seo.track(request)
+                    w.center.track(request,page)
                     w.db.execute('insert into views values(?,?,1) on conflict(day,page) do update set n=n+1',
                                  (datetime.now().date().isoformat(),page))
         return response

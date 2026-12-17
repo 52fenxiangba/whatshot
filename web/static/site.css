@@ -137,3 +137,14 @@ article{padding:15px}
 h1,.crumbs{overflow-wrap:anywhere}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.tape div{animation:none}}
+
+.chartGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:16px 0}
+.trendBox,.alarm,#adminTheme{display:block;padding:14px;background:var(--bg);border-radius:12px}
+.trendBox svg{display:block;width:100%;margin-top:12px}
+.trendBox text{font:18px system-ui;text-anchor:middle;fill:var(--fg)}
+.rankEntry{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:10px 0}
+.rankEntry b,#adminTheme{color:var(--accent)}
+.alarm{margin-bottom:6px;border-left:4px solid var(--pink)}
+html.dark .admin article,html.dark .admin .adminMenu{border:1px solid var(--line)}
+html.dark .admin .primary{color:#081a1b;background:var(--accent)}
+@media(max-width:740px){.chartGrid{grid-template-columns:minmax(0,1fr)}.trendBox{padding:10px}.trendBox text{font-size:20px}}

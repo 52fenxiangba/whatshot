@@ -1,0 +1,39 @@
+{% macro token(action) %}<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{action}}">{% endmacro %}
+<article id="analytics">
+<div class="adminTitle"><h3>数据中心 · 近七天</h3><button type="button" id="adminTheme">切换后台明暗</button></div>
+{% for warning in center.alerts %}<a class="alarm" href="#quality">{{warning}}</a>{% endfor %}
+<div class="chartGrid">
+{% for key,label in [('pv','页面浏览量'),('rate','采集成功率')] %}
+<div class="trendBox"><strong>{{label}}</strong>
+<svg viewBox="0 0 600 195" role="img" aria-label="近七天{{label}}">
+{% for y in [40,90,140] %}<path d="M30 {{y}} H570" stroke="var(--line)"/>{% endfor %}
+{% for point in center.series %}
+{% set val=point[key] %}
+<text x="{{point.x}}" y="180">{{point.day}}</text>
+{% if val is not none %}
+{% set y=140-(val if key=='rate' else val*100/center.peak) %}
+{% if key=='pv' %}<rect x="{{point.x-16}}" y="{{y}}" width="32" height="{{140-y}}" rx="5" fill="var(--accent)"/>
+{% else %}
+{% if loop.previtem is defined and loop.previtem.rate is not none %}<line x1="{{loop.previtem.x}}" x2="{{point.x}}" y1="{{140-loop.previtem.rate}}" y2="{{y}}" stroke="var(--pink)" stroke-width="4"/>{% endif %}
+<circle cx="{{point.x}}" cy="{{y}}" r="6" fill="var(--pink)"><title>成功 {{point.ok}} / {{point.n}}</title></circle>
+{% endif %}<text x="{{point.x}}" y="{{y-14}}">{{val}}{{'%' if key=='rate'}}</text>
+{% else %}<text x="{{point.x}}" y="125">—</text>{% endif %}
+{% endfor %}</svg></div>
+{% endfor %}
+<div><h3>热门榜单</h3>{% for r in center.boards %}<a class="rankEntry" href="/board/{{r.id|urlencode}}"><span>{{loop.index}}　{{r.name}}</span><b>{{r.total}}</b></a>{% else %}尚无榜单访问{% endfor %}</div>
+<div><h3>热门搜索词</h3>{% if cfg.terms_on=='1' %}{% for r in center.terms %}<a class="rankEntry" href="/search?q={{r.label|urlencode}}"><span>{{loop.index}}　{{r.label}}</span><b>{{r.total}}</b></a>{% else %}暂无累计达到三次的词{% endfor %}{% else %}统计已关闭，可在任务设置中开启。{% endif %}</div>
+</div><small>浏览量含爬虫和重复访问。折线断点代表当天没有采集记录。</small></article>
+<article id="tasks"><h3>定时任务与告警</h3>
+<form method="post">{{token('tasks')}}
+{% for key,label,default in [('schedule','自动采集（受 COLLECT 环境开关限制）','1'),('optimize','每小时检查并优化 SQLite 查询统计','1'),('terms_on','记录搜索词及次数，保留 90 天','0')] %}
+<label><span><input type="checkbox" name="{{key}}" {{'checked' if cfg.get(key,default)=='1'}}> {{label}}</span></label>
+{% endfor %}
+<label>今日成功率低于此值时在后台告警（%，至少采集 10 次）<input type="number" name="threshold" min="0" max="100" value="{{cfg.get('threshold','70')}}" required></label>
+<button class="primary">保存任务设置</button></form><small>最近数据库优化　{{cfg.optimized or '等待首次维护'}} · <a href="#collector">调整采集间隔</a></small></article>
+<article id="transfer"><h3>数据源导入与导出</h3>
+<p>JSON 包含全部榜单设置和订阅地址，请妥善保管。按 ID 合并并覆盖同名配置，未列出的来源不变。建议先导出留底。</p>
+<form method="post">{{token('export')}}<button>导出 {{catalog|length}} 个榜单</button></form>
+<form method="post" enctype="multipart/form-data">{{token('import')}}<input type="file" name="file" accept=".json" required>
+<label><span><input type="checkbox" name="confirm" value="yes" required> 确认合并并覆盖配置</span></label><button class="primary">导入 JSON</button></form>
+{% if imported %}<strong>导入完成，请核对下方来源。</strong>{% endif %}</article>
+<article id="audit"><h3>后台操作日志</h3><div class="rateList">{% for r in center.audit %}<div class="rankEntry"><span>{{stamp(r.ts,'%m-%d %H:%M:%S')}}　{{r.action}}</span><small>{{'已受理' if r.code<400 else '失败'}} · {{r.code}}</small></div>{% else %}暂无操作{% endfor %}</div></article>

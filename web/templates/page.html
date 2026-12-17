@@ -41,8 +41,9 @@
 {% elif section=='admin' %}
 
 <aside class="adminMenu" aria-label="管理导航"><strong>管理中心</strong>
-{% for key,label in [('overview','运行概况'),('sources','数据源'),('runtime','运行设置'),('quality','采集可用率'),('storage','容量与清理'),('collector','采集与代理'),('content','内容与 AI'),('design','网站与 SEO'),('seo','SEO 与图片'),('members','用户与统计'),('logs','采集日志')] %}<a href="#{{key}}">{{label}}</a>{% endfor %}</aside><div class="adminBody" id="overview"><div class="adminTitle"><h1>站点管理</h1><span>{% if cfg.maintenance=='1' %}维护中 · {% endif %}● 服务已运行 {{health.minutes}} 分钟</span></div>
+{% for key,label in [('overview','运行概况'),('analytics','数据中心'),('tasks','任务与告警'),('transfer','导入导出'),('audit','操作日志'),('sources','数据源'),('runtime','运行设置'),('quality','采集可用率'),('storage','容量与清理'),('collector','采集与代理'),('content','内容与 AI'),('design','网站与 SEO'),('seo','SEO 与图片'),('members','用户与统计'),('logs','采集日志')] %}<a href="#{{key}}">{{label}}</a>{% endfor %}</aside><div class="adminBody" id="overview"><div class="adminTitle"><h1>站点管理</h1><span>{% if cfg.maintenance=='1' %}维护中 · {% endif %}● 服务已运行 {{health.minutes}} 分钟</span></div>
 <article class="monitor"><strong>自动采集{{'已启用' if health.auto else '已暂停'}}</strong><span>正在采集 {{health.busy}}</span><span>待重试 {{health.retry}}</span><span>数据库 {{health.size}} MB</span><span>磁盘剩余 {{health.free}} GB</span></article>
+{% include 'center.html' %}
 <section class="health">{% for k,name in [('success','采集成功'),('failed','采集失败'),('pending','等待采集'),('disabled','已停用')] %}<button data-state="{{k}}"><strong>{{counts[k]}}</strong>{{name}}</button>{% endfor %}</section>
 <p>点击状态筛选下方数据源。再次点击可清除筛选。</p><article id="sources"><h3>数据源与分类 · {{catalog|length}}</h3><input id="filter" placeholder="按平台、分类或错误过滤"><form id="batch" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="batch"><input type="hidden" name="ids">
 <span id="matches"></span><button name="enabled" value="1">批量启用</button><button name="enabled" value="0">批量停用</button></form>

@@ -1,7 +1,9 @@
 const $=s=>document.querySelector(s)
-const theme=()=>document.documentElement.classList.toggle("dark",localStorage.theme==="dark")
+const themeKey=document.body.classList.contains("admin")?"adminTheme":"theme"
+const theme=()=>document.documentElement.classList.toggle("dark",(localStorage[themeKey]||localStorage.theme)==="dark")
 theme()
-$("#theme").onclick=()=>{localStorage.theme=localStorage.theme==="dark"?"light":"dark";theme();draw()}
+$("#theme").onclick=()=>{localStorage[themeKey]=document.documentElement.classList.contains("dark")?"light":"dark";theme();draw()}
+if($("#adminTheme"))$("#adminTheme").onclick=()=>$("#theme").click()
 function menu(open){
  $("header").classList.toggle("open",open)
  $("#menu").setAttribute("aria-expanded",String(open))
