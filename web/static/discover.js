@@ -40,7 +40,7 @@
   const features=get('#features'),panel=get('#moduleList'),status=get('#customStatus')
   const original=[...features.querySelectorAll('[data-module]')]
   const defaults=original.map(el=>el.dataset.module)
-  let order=[...defaults],hidden=[],picked=[],drag,version=0
+  let order=[...defaults],hidden=[],picked=[],drag,version=0,cloudCsrf='',isLogin=false
   try{
    const pref=JSON.parse(localStorage.homeLayout||'{}')
    if(Array.isArray(pref.order))order=[...new Set([...pref.order.filter(x=>defaults.includes(x)),...defaults])]
@@ -49,8 +49,12 @@
   }catch{}
   function save(){
    try{
-    localStorage.homeLayout=JSON.stringify({order,hidden,picked})
+    const payload=JSON.stringify({order,hidden,picked})
+    localStorage.homeLayout=payload
     status.textContent='已保存到本机'
+    if(isLogin&&cloudCsrf){
+     fetch('/account',{method:'POST',body:new URLSearchParams({action:'sync_layout',layout:payload,csrf:cloudCsrf})}).then(r=>{if(r.ok)status.textContent='已同步到云端'}).catch(()=>{})
+    }
    }catch{status.textContent='浏览器未允许本地保存'}
   }
   function move(from,to){
@@ -164,6 +168,16 @@
    layout();cards();status.textContent='已恢复默认布局'
   }
   layout();cards()
+  fetch('/account/state',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(st=>{
+   if(!st||!st.login)return
+   isLogin=true;cloudCsrf=st.csrf||''
+   if(st.layout&&!localStorage.homeLayout){
+    if(Array.isArray(st.layout.order))order=[...new Set([...st.layout.order.filter(x=>defaults.includes(x)),...defaults])]
+    if(Array.isArray(st.layout.hidden))hidden=st.layout.hidden.filter(x=>defaults.includes(x))
+    if(Array.isArray(st.layout.picked))picked=st.layout.picked.filter(x=>typeof x?.id==='string'&&typeof x.name==='string').slice(0,16)
+    layout();cards()
+   }
+  }).catch(()=>{})
  }
  const cal=get('#calendar')
  if(cal)cal.onchange=()=>{

@@ -26,6 +26,8 @@ def copy_db(src,dest,reset=False):
             for table in ('sessions','mailcodes'):
                 target.execute('delete from '+table)
             target.execute('update alerts set pending=0')
+            if target.execute("select 1 from sqlite_master where type='table' and name='member_prefs'").fetchone():
+                target.execute('update member_prefs set rss_token=null')
             target.commit()
 
 

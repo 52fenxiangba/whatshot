@@ -134,7 +134,7 @@ def log_push(engine,kind,paths,msg):
 
 def track(request,code):
     path=request.url.path
-    if path.startswith(('/account','/admin','/static/')):
+    if path.startswith(('/account','/admin','/static/','/rss/u/')):
         return
     agent=request.headers.get('user-agent','').lower()
     bot=next((b for b in w.seo.bots if b.lower() in agent),None)

@@ -1,0 +1,53 @@
+<h1>{{digest.day}} 每日热点简报</h1>
+<div class="links">
+  <button type="button" data-copy="{{digest_md|forceescape}}">复制 Markdown</button>
+  <a href="/digest/{{digest.day}}.md">下载 .md</a>
+  <a href="/rss/events">全站热点 RSS</a>
+</div>
+{% if digest_days %}
+<div class="links">{% for d in digest_days %}<a class="{{'chosen' if d==digest.day}}" href="/digest/{{d}}.html">{{d}}</a>{% endfor %}</div>
+{% endif %}
+<article class="insight">
+  <h2>当日总览</h2>
+  <p>{{digest.summary}}</p>
+</article>
+{% set d=digest.data %}
+{% if d.events %}
+<article>
+  <h2>跨平台热点 Top {{d.events|length}}</h2>
+  {% for x in d.events %}
+  <a class="match" href="/item/{{x.id|urlencode}}/{{x.uid}}.html">
+    <b>{{'%02d'|format(loop.index)}}</b>
+    <div>{{x.title}}<small>{{x.platforms}} 个平台 · {{x.score}} 分{% if x.text %} · {{x.text}}{% endif %}</small></div>
+    <span>↗</span>
+  </a>
+  {% endfor %}
+</article>
+{% endif %}
+{% if d.rising %}
+<article>
+  <h2>上升最快</h2>
+  {% for x in d.rising %}
+  <a class="rankEntry" href="/item/{{x.id|urlencode}}/{{x.uid}}.html">
+    <span>{{x.title}}<br><small>{{x.name}} · ↑{{x.gain}} 名</small></span>
+    <b>↑ {{x.speed}} 名/时</b>
+  </a>
+  {% endfor %}
+</article>
+{% endif %}
+{% if d.releases %}
+<article>
+  <h2>AI 模型动态</h2>
+  {% for x in d.releases %}
+  <a class="row" href="/item/{{x.key|urlencode}}/{{x.uid}}.html">{{stamp(x.ts)}}　{{x.title}}</a>
+  {% endfor %}
+</article>
+{% endif %}
+{% if d.gold %}
+<article>
+  <h2>品牌足金报价</h2>
+  {% for x in d.gold %}
+  <a class="row" href="/item/{{x.key|urlencode}}/{{x.uid}}.html"><span>{{x.brand}}</span><b>{{x.price}} 元/克</b></a>
+  {% endfor %}
+</article>
+{% endif %}

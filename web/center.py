@@ -131,7 +131,8 @@ actions={'metadata':'搜索配置','dead':'导出死链','tasks':'定时任务',
          'runtime':'运行设置','purge':'清空页面缓存','history':'清理历史','images':'清理图片',
          'seo':'SEO 设置','member':'用户状态','content':'内容设置','push':'搜索推送',
          'batch':'批量启停','appearance':'网站设置','refresh':'手动采集',
-         'probe':'连通性检测','ai_now':'手动 AI 分析','del_insight':'删除 AI 解读'}
+         'probe':'连通性检测','ai_now':'手动 AI 分析','del_insight':'删除 AI 解读',
+         'preset':'榜单预设','gen_digest':'生成简报','push_digest':'推送简报'}
 
 
 def log(action,code):
@@ -167,7 +168,9 @@ def import_sources(data):
                 w.db.execute('update sources set name=?,section=?,cat=?,pos=?,enabled=? where id=?',
                              (name,section,cat,pos,enabled,key))
             else:
-                if not (re.fullmatch('rss-[a-f0-9]{12}',key) and w.safe(url) and url.startswith('https://')
+                if key.startswith('json-'):
+                    w.parse_json_spec(url)
+                elif not (re.fullmatch('rss-[a-f0-9]{12}',key) and w.safe(url) and url.startswith('https://')
                         and urlsplit(url).port in (None,443)):
                     raise ValueError
                 w.db.execute('insert into sources(id,name,section,cat,pos,enabled,url) values(?,?,?,?,?,?,?)',

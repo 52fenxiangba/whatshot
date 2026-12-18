@@ -204,8 +204,12 @@ def metadata(req,title,section,ctx):
         crumbs.append((w.nav[section],'/'+section))
     elif ctx.get('word') or ctx.get('collection'):
         crumbs.append(('热门话题','/topics'))
-    elif ctx.get('day'):
+    elif ctx.get('day') and section=='archive':
         crumbs.append(('每日热榜归档','/archive'))
+    elif section=='digest' and ctx.get('digest'):
+        crumbs.append(('每日热点简报','/digest'))
+    elif section=='trend':
+        crumbs.append(('热门话题','/topics'))
     if section:
         crumbs.append((title,path))
     meta=w.search_tools.meta(title,section,ctx)
@@ -320,10 +324,54 @@ async def jobs():
             w.status('seo_error',type(exc).__name__)
         await asyncio.sleep(300)
 
+def _scan_keyword_trend(connection,needle,cutoff):
+    days_map={}
+    matches=[]
+    seen_uid=set()
+    sql="""select h.id,h.ts,h.items,s.name from history h indexed by recent join sources s using(id)
+           where h.ts>=? and s.enabled=1 and s.section!='gold' order by h.ts desc limit 1200"""
+    for r in connection.execute(sql,(cutoff,)):
+        raw=w.zlib.decompress(r[2]) if isinstance(r[2],bytes) else r[2].encode()
+        if needle.encode() not in raw.lower():
+            pass
+        entries=w.allowed(w.json.loads(raw))
+        day_str=w.stamp(r[1],'%Y-%m-%d')
+        plat=r[0].split('~')[0]
+        for rank,x in enumerate(entries,1):
+            if needle in w.normalize(x['title']):
+                info=days_map.setdefault(day_str,[set(),rank])
+                info[0].add(plat)
+                info[1]=min(info[1],rank)
+                if x['uid'] not in seen_uid and len(matches)<40:
+                    seen_uid.add(x['uid'])
+                    matches.append(dict(id=r[0],uid=x['uid'],title=x['title'],name=r[3],rank=rank,ts=r[1]))
+    points=[(d,len(v[0]),v[1]) for d,v in sorted(days_map.items())]
+    return points,matches
+
+async def keyword_trend(request:Request,word:str=''):
+    word=word.strip()
+    if not 1<=len(word)<=32:
+        raise HTTPException(404)
+    needle=w.normalize(word)
+    cutoff=int(time.time())-30*86400
+    if w.database==':memory:':
+        points,matches=_scan_keyword_trend(w.db,needle,cutoff)
+    else:
+        import sqlite3
+        def _disk():
+            conn=sqlite3.connect(Path(w.database).resolve().as_uri()+'?mode=ro',uri=True,timeout=10)
+            try:
+                return _scan_keyword_trend(conn,needle,cutoff)
+            finally:
+                conn.close()
+        async with w.trend_slots:
+            points,matches=await asyncio.to_thread(_disk)
+    return w.render(request,f'{word} · 30 天全站热度趋势','trend',word=word,points=points,matches=matches,cfg=w.settings())
+
 def install(module):
     global w
     w=module
     w.db.executescript(schema)
     for path,fn in [('/archive',archive),('/archive/{day}.html',archive),('/topics',topic),
-                    ('/topic/{word}.html',topic),('/image/{key}/{uid}',image)]:
+                    ('/topic/{word}.html',topic),('/trend/{word}.html',keyword_trend),('/image/{key}/{uid}',image)]:
         w.app.add_api_route(path,fn)

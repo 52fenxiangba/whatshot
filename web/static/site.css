@@ -188,3 +188,6 @@ nav aside{border:1px solid var(--line)}
 .grid article,.eventslist article{transition:border-color .18s ease}
 .grid article:hover,.eventslist article:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
 mark{background:color-mix(in srgb,var(--accent) 22%,transparent);color:inherit;padding:0 3px;border-radius:4px}
+.codeBox{background:var(--bg);padding:14px;border-radius:10px;overflow:auto;font:13px/1.6 monospace}
+.codeList code{word-break:break-all;font-size:13px;color:var(--mut)}
+#goldBrands label{display:inline-flex;flex:0 0 auto;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--line);border-radius:20px;font-size:13px}

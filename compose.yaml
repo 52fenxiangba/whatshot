@@ -26,6 +26,7 @@ services:
       R2_PUBLIC_URL: "${R2_PUBLIC_URL:-}"
       ALERT_WEBHOOK_URL: "${ALERT_WEBHOOK_URL:-}"
       ALERT_EMAIL: "${ALERT_EMAIL:-}"
+      API_KEY: "${API_KEY:-}"
     volumes:
       - store:/app/data
     healthcheck:

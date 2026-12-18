@@ -13,7 +13,8 @@ from email.message import EmailMessage
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import RedirectResponse, JSONResponse, Response
+from feedgen.feed import FeedGenerator
 from web import backup
 
 schema="""
@@ -28,6 +29,7 @@ create table if not exists alerts(mid integer,id text,uid text,title text,ts int
 create table if not exists mailcodes(mid integer primary key,address text,code text,ts integer,tries integer);
 create table if not exists views(day text,page text,n integer,primary key(day,page));
 create table if not exists limits(bucket text primary key,n integer,expires integer);
+create table if not exists member_prefs(mid integer primary key,layout text default '',rss_token text unique);
 """
 
 def now():
@@ -128,6 +130,10 @@ async def maintenance():
                     w.db.execute("delete from views where day<date('now','-90 days')")
                 w.center.maintain()
                 await w.center.notify_alerts()
+                try:
+                    await w.digest.generate(use_ai=False)
+                except Exception as exc:
+                    w.status('maintenance_error',type(exc).__name__)
                 if w.database!=':memory:' and os.getenv('BACKUP_KEEP','3')!='0':
                     saved=await asyncio.to_thread(backup.backup,w.database)
                     w.status('last_backup',saved.name)
@@ -170,10 +176,19 @@ def protect(request,form):
 
 async def state(request:Request):
     m=user(request)
-    data={'csrf':csrf(request),'saved':{},'follow':{},'login':bool(m)}
+    data={'csrf':csrf(request),'saved':{},'follow':{},'login':bool(m),'layout':None,'has_rss':False}
     if m:
         for r in w.rows('select id,kind,name from shelf join sources using(id) where mid=? and enabled=1',m['mid']):
             data[r['kind']][r['id']]=r['name']
+        pref=w.db.execute('select layout,rss_token from member_prefs where mid=?',(m['mid'],)).fetchone()
+        if pref:
+            if pref[0]:
+                import json
+                try:
+                    data['layout']=json.loads(pref[0])
+                except ValueError:
+                    pass
+            data['has_rss']=bool(pref[1])
     result=JSONResponse(data,headers={'Cache-Control':'private, no-store'})
     if not request.cookies.get('wh_form'):
         result.set_cookie('wh_form',data['csrf'],secure=secure(),httponly=True,samesite='lax')
@@ -190,6 +205,8 @@ def account_page(request,m,notice=''):
         info['following']=w.rows("""select s.* from sources s join shelf f using(id)
             where mid=? and kind='follow' and s.enabled=1 order by f.ts desc""",mid)
         info['cards']=[w.snapshot(s) for s in info['following'][:8]]
+        pref=w.db.execute('select rss_token from member_prefs where mid=?',(mid,)).fetchone()
+        info['rss_token']=pref[0] if pref and pref[0] else ''
     token=csrf(request)
     result=w.render(request,'个人中心','account',member=m,formtoken=token,cfg=w.settings(),
                     email_ready=email_ready(),notice=notice,**info)
@@ -299,9 +316,60 @@ async def account(request:Request):
             else:
                 w.db.execute('delete from shelf where mid=? and id=? and kind=?',(mid,key,action))
             return JSONResponse({'ok':True})
+        elif action=='sync_layout':
+            import json
+            raw=f.get('layout','')
+            if len(raw)>8192:
+                raise HTTPException(400)
+            obj=json.loads(raw)
+            if not isinstance(obj,dict):
+                raise HTTPException(400)
+            order=[x for x in (obj.get('order') or []) if isinstance(x,str) and x in w.modules]
+            hidden=[x for x in (obj.get('hidden') or []) if isinstance(x,str) and x in w.modules]
+            picked=[{'id':x['id'][:128],'name':x['name'][:128]} for x in (obj.get('picked') or []) if isinstance(x,dict) and isinstance(x.get('id'),str) and isinstance(x.get('name'),str)][:16]
+            clean=json.dumps({'order':order,'hidden':hidden,'picked':picked},ensure_ascii=False)
+            w.db.execute("insert into member_prefs(mid,layout) values(?,?) on conflict(mid) do update set layout=excluded.layout",(mid,clean))
+            return JSONResponse({'ok':True})
+        elif action=='rss_token':
+            tok=secrets.token_urlsafe(24)
+            w.db.execute("insert into member_prefs(mid,rss_token) values(?,?) on conflict(mid) do update set rss_token=excluded.rss_token",(mid,tok))
+        elif action=='revoke_rss':
+            w.db.execute("update member_prefs set rss_token=null where mid=?",(mid,))
         else:
             raise HTTPException(400)
     return out
+
+async def user_feed(token:str):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{16,64}',token):
+        raise HTTPException(404)
+    row=w.db.execute('select m.mid,m.name from member_prefs p join members m using(mid) where p.rss_token=? and m.enabled=1',(token,)).fetchone()
+    if not row:
+        raise HTTPException(404)
+    mid,uname=row[0],row[1]
+    seen={}
+    for r in w.rows('''select a.id,a.uid,a.title,a.ts,s.name from alerts a join sources s using(id)
+                       where a.mid=? and s.enabled=1 order by a.ts desc limit 30''',mid):
+        if w.visible(r):
+            seen[r['uid']]=(f"[{r['name']}] {r['title']}",f"{w.base}/item/{quote(r['id'],safe='')}/{r['uid']}.html",r['uid'],r['ts'])
+    following=w.rows("select s.* from sources s join shelf f using(id) where mid=? and kind='follow' and s.enabled=1 order by f.ts desc limit 10",mid)
+    for b in w.snapshots(following):
+        for x in b['entries'][:5]:
+            if x['uid'] not in seen:
+                seen[x['uid']]=(f"[{b['name']}] {x['title']}",x.get('url') or f"{w.base}/item/{quote(b['id'],safe='')}/{x['uid']}.html",x['uid'],b['ts'])
+    items=sorted(seen.values(),key=lambda t:t[3],reverse=True)[:50]
+    f=FeedGenerator()
+    f.title(f"{uname} 的私人热点订阅 · {w.settings().get('brand') or '什么火了'}")
+    f.description('个人关注榜单与关键词订阅聚合')
+    f.language('zh-CN')
+    f.link(href=w.base+'/account')
+    for title,link,guid,ts in reversed(items):
+        e=f.add_entry()
+        e.title(title)
+        e.link(href=link)
+        e.guid(guid,permalink=False)
+        if ts:
+            e.pubDate(datetime.fromtimestamp(ts,tz=None).astimezone())
+    return Response(f.rss_str(),media_type='application/rss+xml',headers={'Cache-Control':'private, no-store','X-Robots-Tag':'noindex','X-Content-Type-Options':'nosniff'})
 
 def install(module):
     global w
@@ -309,6 +377,7 @@ def install(module):
     w.db.executescript(schema)
     w.app.add_api_route('/account/state',state)
     w.app.add_api_route('/account',account,methods=['GET','POST'])
+    w.app.add_api_route('/rss/u/{token}',user_feed)
 
     @w.app.middleware('http')
     async def traffic(request,call_next):

@@ -81,7 +81,7 @@ def install(module):
 
     @w.app.exception_handler(404)
     async def missing_page(request, exc):
-        if 'text/html' in request.headers.get('accept','') and not request.url.path.startswith(('/api/', '/rss/')):
+        if 'text/html' in request.headers.get('accept','') and not request.url.path.startswith(('/api/', '/rss/', '/mcp')):
             return notice(404, missing)
         return await http_exception_handler(request, exc)
 
@@ -120,6 +120,7 @@ def dashboard():
         reusable=round(scalar('pragma freelist_count')*scalar('pragma page_size')/1048576,2),
         files=len(sizes), mb=round(sum(sizes)/1048576,2),
         paused=w.rows('select id,name,until_ts from pauses join sources using(id) where enabled=1 order by until_ts'),
+        dedup_saved=int(w.settings().get('dedup_saved',0)),
         reasons=w.rows("select error,count(*) n from attempts where error!='' group by error order by n desc"),
         rates=w.rows("""select id,name,count(*) n,sum(a.error='') ok,
             round(100.0*sum(a.error='')/count(*),1) rate from attempts a join sources using(id)

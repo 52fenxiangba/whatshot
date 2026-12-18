@@ -10,7 +10,7 @@
 <small>登录后记住最近 100 条浏览记录，最长保留 30 天，可随时清空。</small></article>
 {% else %}
 <section class="accountHead"><div><small>个人中心</small><h1>{{member.name}}</h1></div><form method="post">{{token('logout')}}<button>退出登录</button></form></section>
-<div class="links"><a href="/saved">我的收藏</a><a href="#followed">关注榜单 · {{following|length}}</a><a href="#inbox">关键词提醒 · {{alerts|length}}</a><a href="#recent">浏览历史</a></div>
+<div class="links"><a href="/saved">我的收藏</a><a href="#followed">关注榜单 · {{following|length}}</a><a href="#inbox">关键词提醒 · {{alerts|length}}</a><a href="#rss">私人 RSS</a><a href="#recent">浏览历史</a></div>
 <div class="grid"><article><h3>关键词订阅</h3><p>新采集的标题匹配时，在这里提醒你。最多 20 个关键词。</p>
 <form method="post">{{token('watch')}}<input required name="word" maxlength="32" placeholder="输入关键词"><button class="primary">订阅</button></form>
 <div class="chips">{% for r in watches %}<form method="post">{{token('remove')}}<button name="word" value="{{r.word}}" aria-label="取消订阅 {{r.word}}">{{r.word}} ×</button></form>{% endfor %}</div></article>
@@ -22,5 +22,9 @@
 {% else %}<p>站点暂未配置发信服务，仍可使用站内提醒。</p>{% endif %}</article></div>
 <article id="inbox"><h3>最近提醒</h3>{% for r in alerts %}<a class="row" href="/item/{{r.id}}/{{r.uid}}.html">{{r.title}}<small>{{stamp(r.ts)}}</small></a>{% else %}<p>暂无匹配内容</p>{% endfor %}</article>
 <article id="recent"><h3>浏览历史</h3>{% for r in visits %}<a class="row" href="{{('/item/'+r.id+'/'+r.uid+'.html') if r.uid else '/board/'+r.id}}">{{r.title}}<small>{{stamp(r.ts)}}</small></a>{% else %}<p>暂无浏览记录</p>{% endfor %}{% if visits %}<form method="post">{{token('clear')}}<button>清空历史</button></form>{% endif %}</article>
+<article id="rss"><h3>私人专属 RSS 订阅</h3><p>将你关注的榜单与关键词提醒合并为一条专属 RSS，请勿泄露此链接。</p>
+{% if rss_token %}<p><code>{{base}}/rss/u/{{rss_token}}</code></p><div class="links"><button type="button" data-copy="{{base}}/rss/u/{{rss_token}}">复制订阅地址</button><form method="post">{{token('rss_token')}}<button>重置链接</button></form><form method="post">{{token('revoke_rss')}}<button>关闭订阅</button></form></div>
+{% else %}<form method="post">{{token('rss_token')}}<button class="primary">生成私人 RSS 链接</button></form>{% endif %}</article>
 <h2 id="followed">关注榜单</h2><div class="links">{% for b in following %}<a href="/board/{{b.id}}">{{b.name}}</a>{% else %}<a href="/news">去热榜添加关注 →</a>{% endfor %}</div>
+{% if cards %}<section class="grid">{% for b in cards %}<article><h3><a href="/board/{{b.id}}">{{b.name}}</a></h3><div class="scroll">{% for x in b.entries[:5] %}<a class="row" href="/item/{{b.id}}/{{x.uid}}.html"><b>{{'%02d'|format(loop.index)}}</b><div>{{x.title}}</div></a>{% endfor %}</div></article>{% endfor %}</section>{% endif %}
 {% endif %}

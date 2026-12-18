@@ -1,0 +1,153 @@
+"""Regression tests for v0.12.0 digest, aggregated RSS/API, MCP, cloud sync, private RSS, keyword trend, dedup, JSON source and admin tabs."""
+import asyncio
+import json
+import os
+import time
+import xml.etree.ElementTree as ET
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+os.environ.update(
+    WEB_DB=':memory:',
+    SITE_URL='https://example.com',
+    COLLECT='0',
+    ADMIN_PASSWORD='local-test',
+    USE_LOG_FILE='false',
+)
+from web import main as w
+
+
+async def check():
+    now = int(time.time())
+    wb_entries = [
+        dict(uid='a' * 20, title='人工智能芯片新突破', text='芯片进展', url='', hot=90000),
+        dict(uid='b' * 20, title='黄金价格继续走高', text='金价走势', url='', hot=50000),
+    ]
+    zh_entries = [
+        dict(uid='c' * 20, title='人工智能芯片技术解析', text='深度分析', url='', hot=70000),
+    ]
+    gold_entries = [
+        dict(uid='g' * 20, title='足金饰品', sellPrice=780.5, url=''),
+    ]
+    with w.db:
+        w.db.execute('insert into history values(?,?,?)', ('weibo', now, json.dumps(wb_entries)))
+        w.index_titles('weibo', now, wb_entries)
+        w.db.execute('insert into history values(?,?,?)', ('zhihu', now, json.dumps(zh_entries)))
+        w.index_titles('zhihu', now, zh_entries)
+        w.db.execute('insert into history values(?,?,?)', ('china-gold', now, json.dumps(gold_entries)))
+        w.index_titles('china-gold', now, gold_entries)
+        w.db.execute("update sources set attempt=? where id in ('weibo','zhihu','china-gold')", (now,))
+
+    # 1. History snapshot content-hash deduplication within 6h
+    s_weibo = w.find('weibo')
+    before_count = w.db.execute("select count(*) from history where id='weibo'").fetchone()[0]
+    with patch.object(w, 'fetch_service') as fs:
+        class DummyData:
+            def model_dump(self, mode='json'):
+                return {'data': [dict(title='人工智能芯片新突破', desc='芯片进展', url='', hot=90000), dict(title='黄金价格继续走高', desc='金价走势', url='', hot=50000)]}
+        class DummyRes:
+            data = DummyData()
+        # First collect inserts (since uid differs with empty url? actually same formula -> same uid -> deduped!)
+        fs.fetch = AsyncMock(return_value=DummyRes())
+        # Seed exact uid match first
+        exact_uid = w.hashlib.sha256(('weibo||人工智能芯片新突破').encode()).hexdigest()[:20]
+        exact_uid2 = w.hashlib.sha256(('weibo||黄金价格继续走高').encode()).hexdigest()[:20]
+        with w.db:
+            w.db.execute('delete from history where id=?', ('weibo',))
+            w.db.execute('insert into history values(?,?,?)', ('weibo', now - 10, json.dumps([dict(uid=exact_uid, title='人工智能芯片新突破', hot=90000), dict(uid=exact_uid2, title='黄金价格继续走高', hot=50000)])))
+        await w.collect(s_weibo)
+        after_count = w.db.execute("select count(*) from history where id='weibo'").fetchone()[0]
+        assert after_count == 1 and int(w.settings().get('dedup_saved', 0)) >= 1
+
+    # 2. Custom JSON API source parsing & SSRF protection
+    try:
+        w.parse_json_spec('json|http://example.com/a|data|title|url')
+        assert False, 'should reject non-https'
+    except ValueError:
+        pass
+    spec = 'json|https://api.example.com/hot|data.items|title|link'
+    payload = json.dumps({'data': {'items': [{'title': 'JSON 测试热点', 'link': 'https://example.com/j1', 'hot': 123}]}}).encode()
+    with patch.object(w, 'public_bytes', new=AsyncMock(return_value=payload)):
+        parsed_json = await w.json_input(spec)
+        assert len(parsed_json) == 1 and parsed_json[0]['title'] == 'JSON 测试热点'
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=w.app), base_url=w.base) as c:
+        # 3. Daily digest (/digest, /digest/{day}.html, /digest/{day}.md, sitemap)
+        d_res = await c.get('/digest')
+        assert d_res.status_code == 200 and '每日热点简报' in d_res.text
+        today = w.digest.list_days()[0]
+        assert (await c.get(f'/digest/{today}.html')).status_code == 200
+        md_res = await c.get(f'/digest/{today}.md')
+        assert md_res.status_code == 200 and '跨平台热点' in md_res.text
+        assert f'/digest/{today}.html' in (await c.get('/sitemap/boards.xml')).text
+
+        # 4. Aggregated RSS (/rss/events, /rss/rising, /rss/ai, /rss/gold) + ETag 304
+        for kind in ('events', 'rising', 'ai', 'gold'):
+            r = await c.get(f'/rss/{kind}')
+            assert r.status_code == 200 and 'etag' in r.headers
+            ET.fromstring(r.content)
+            assert (await c.get(f'/rss/{kind}', headers={'If-None-Match': r.headers['etag']})).status_code == 304
+
+        # 5. Aggregated JSON API (/api/v1/*) + API_KEY auth + ETag 304
+        for ep in ('/api/v1/events', '/api/v1/rising', '/api/v1/gold', '/api/v1/search?q=芯片', '/api/v1/topics', '/api/v1/digest'):
+            r = await c.get(ep)
+            assert r.status_code == 200 and 'etag' in r.headers
+            assert (await c.get(ep, headers={'If-None-Match': r.headers['etag']})).status_code == 304
+        with patch.dict(os.environ, API_KEY='secret-key-1'):
+            assert (await c.get('/api/v1/events')).status_code == 401
+            assert (await c.get('/api/v1/events', headers={'X-API-Key': 'secret-key-1'})).status_code == 200
+
+        # 6. Built-in MCP endpoint (POST /mcp)
+        init_res = await c.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})
+        assert init_res.status_code == 200 and init_res.json()['result']['serverInfo']['name'] == 'whatshot-web'
+        tools_res = await c.post('/mcp', json={'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'})
+        assert len(tools_res.json()['result']['tools']) == 5
+        call_res = await c.post('/mcp', json={'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'search_hot', 'arguments': {'q': '芯片'}}})
+        assert '人工智能芯片' in call_res.json()['result']['content'][0]['text']
+
+        # 7. Keyword 30-day trend page (/trend/{word}.html)
+        t_res = await c.get('/trend/芯片.html')
+        assert t_res.status_code == 200 and '30 天全站热度趋势' in t_res.text and '人工智能芯片' in t_res.text
+
+        # 8. Cloud layout sync + private user RSS (/rss/u/{token})
+        csrf_tok = (await c.get('/account/state')).json()['csrf']
+        await c.post('/account', data=dict(action='register', name='v12user', password='test-password-123', csrf=csrf_tok))
+        csrf_tok = (await c.get('/account/state')).json()['csrf']
+        await c.post('/account', data=dict(action='follow', id='weibo', add='1', csrf=csrf_tok))
+        layout_json = json.dumps({'order': ['gold', 'events'], 'hidden': ['links'], 'picked': [{'id': 'weibo', 'name': '微博'}]})
+        assert (await c.post('/account', data=dict(action='sync_layout', layout=layout_json, csrf=csrf_tok))).status_code == 200
+        st = (await c.get('/account/state')).json()
+        assert st['layout']['order'] == ['gold', 'events'] and st['layout']['picked'][0]['id'] == 'weibo'
+
+        assert (await c.post('/account', data=dict(action='rss_token', csrf=csrf_tok))).status_code == 303
+        token_row = w.db.execute('select rss_token from member_prefs').fetchone()
+        assert token_row and token_row[0]
+        u_rss = await c.get('/rss/u/' + token_row[0])
+        assert u_rss.status_code == 200 and '人工智能芯片新突破' in u_rss.text
+        ET.fromstring(u_rss.content)
+        # Ensure private RSS token is never logged to crawler_log
+        await c.get('/rss/u/' + token_row[0], headers={'User-Agent': 'Googlebot'})
+        assert not w.rows("select * from crawler_log where path like '/rss/u/%'")
+        assert (await c.post('/account', data=dict(action='revoke_rss', csrf=csrf_tok))).status_code == 303
+        assert (await c.get('/rss/u/' + token_row[0])).status_code == 404
+
+        # 9. Admin tabs, JSON source creation, preset, gen_digest & push_digest
+        c.auth = ('admin', 'local-test')
+        assert (await c.get('/admin?tab=sources')).status_code == 200
+        assert (await c.get('/developers')).text.count('/mcp') >= 1
+        assert (await c.post('/admin', data=dict(csrf=w.csrf, source_type='json', name='测试JSON', section='boards', cat='科技', pos=5, enabled='on', url='https://api.example.com/hot', json_path='data.items', json_title='title', json_url='link'))).status_code == 303
+        assert any(s['id'].startswith('json-') for s in w.sources(True))
+        assert (await c.post('/admin', data=dict(csrf=w.csrf, action='preset', confirm='yes', mode='featured'))).status_code == 303
+        assert (await c.post('/admin', data=dict(csrf=w.csrf, action='preset', confirm='yes', mode='all'))).status_code == 303
+        assert (await c.post('/admin', data=dict(csrf=w.csrf, action='gen_digest'))).status_code == 303
+        with patch.dict(os.environ, ALERT_WEBHOOK_URL='https://hook.example.com/digest'), \
+             patch.object(w, 'public_post_json', new=AsyncMock(return_value=200)) as dp:
+            assert (await c.post('/admin', data=dict(csrf=w.csrf, action='push_digest'))).status_code == 303
+            assert dp.await_count == 1
+
+    print('PASS v0.12.0 digest, agg-RSS/API, MCP, cloud-sync, private-RSS, trend, dedup, json-source and admin-tabs')
+
+
+if __name__ == '__main__':
+    asyncio.run(check())

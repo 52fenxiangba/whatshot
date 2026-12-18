@@ -1,0 +1,35 @@
+<h1>开发者中心 · API / RSS / MCP</h1>
+<p>独立站内置开放 JSON API、全站聚合 RSS 与只读 Streamable HTTP MCP 服务端点。{% if api_key_set %}<strong>当前已启用 API_KEY 鉴权</strong>，请求 <code>/api/v1/*</code> 与 <code>/mcp</code> 需携带 <code>X-API-Key</code> 或 <code>Authorization: Bearer</code>。{% else %}当前开放免密钥只读访问（每 IP 每分钟限流 120 次），可在环境变量设置 <code>API_KEY</code> 开启鉴权。{% endif %}</p>
+
+<article>
+  <h2>1. 聚合 JSON API 套件（支持 ETag 304）</h2>
+  <div class="codeList">
+    {% for label,ep in [('跨平台热点','/api/v1/events?view=cross&limit=20'),('上升最快','/api/v1/rising'),('全站搜索','/api/v1/search?q=AI'),('品牌金价与走势','/api/v1/gold?days=7'),('热门话题词云','/api/v1/topics'),('每日热点简报','/api/v1/digest'),('单榜快照（示例微博）','/api/weibo')] %}
+    <div class="rankEntry">
+      <span><b>{{label}}</b><br><code>{{base}}{{ep}}</code></span>
+      <button type="button" data-copy="curl -s '{{base}}{{ep}}'">复制 curl</button>
+    </div>
+    {% endfor %}
+  </div>
+</article>
+
+<article>
+  <h2>2. 全站聚合与单榜 RSS 订阅</h2>
+  <div class="links">
+    <a href="/rss/events">跨平台热点 RSS</a>
+    <a href="/rss/rising">上升最快 RSS</a>
+    <a href="/rss/ai">AI 动态 RSS</a>
+    <a href="/rss/gold">金价汇总 RSS</a>
+    <a href="/rss/weibo">微博热搜 RSS</a>
+    <a href="/digest">每日简报</a>
+  </div>
+  <p>登录用户还可在 <a class="live" href="/account#rss">个人中心</a> 一键生成专属私人 RSS（合并关注榜单 + 关键词提醒）。</p>
+</article>
+
+<article>
+  <h2>3. 内置 MCP 服务（Claude / Cursor / Antigravity 直连）</h2>
+  <p>端点地址：<code>{{base}}/mcp</code>，提供 <code>get_events</code>、<code>search_hot</code>、<code>get_board</code>、<code>get_gold</code>、<code>get_digest</code> 五个只读工具。</p>
+  {% set mcp_cfg='{\n  "mcpServers": {\n    "whatshot": {\n      "type": "http",\n      "url": "'~base~'/mcp"\n    }\n  }\n}' %}
+  <pre class="codeBox">{{mcp_cfg}}</pre>
+  <button type="button" data-copy="{{mcp_cfg|forceescape}}">复制 MCP 配置</button>
+</article>

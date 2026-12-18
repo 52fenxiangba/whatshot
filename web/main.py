@@ -1,5 +1,5 @@
 import sys
-from web import content, members, seo, ops, center, search_tools
+from web import content, members, seo, ops, center, search_tools, digest
 import zlib, shutil, unicodedata
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
 from contextlib import asynccontextmanager, suppress
@@ -167,6 +167,50 @@ async def rss_input(url):
         text=data.decode('gb18030',errors='replace')
     return [x.model_dump(mode='json') for x in parse_feed(text,limit=50)]
 
+_JSON_FIELD_RE=re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
+
+def parse_json_spec(raw):
+    parts=raw.split('|')
+    if len(parts)!=5 or parts[0]!='json':
+        raise ValueError
+    _,url,list_path,title_field,url_field=parts
+    if not safe(url) or not url.startswith('https://') or urlsplit(url).port not in (None,443):
+        raise ValueError
+    if list_path and not _JSON_FIELD_RE.fullmatch(list_path):
+        raise ValueError
+    if not _JSON_FIELD_RE.fullmatch(title_field) or (url_field and not _JSON_FIELD_RE.fullmatch(url_field)):
+        raise ValueError
+    return url,list_path,title_field,url_field
+
+def _pick_path(obj,path):
+    cur=obj
+    for seg in path.split('.'):
+        if not seg:
+            continue
+        if isinstance(cur,dict):
+            cur=cur.get(seg)
+        else:
+            return None
+    return cur
+
+async def json_input(spec):
+    url,list_path,title_field,url_field=parse_json_spec(spec)
+    raw=await public_bytes(url)
+    data=json.loads(raw.decode('utf-8-sig'))
+    rows=_pick_path(data,list_path) if list_path else data
+    if not isinstance(rows,list):
+        raise ValueError('JSON 列表路径无效')
+    out=[]
+    for row in rows[:50]:
+        if not isinstance(row,dict):
+            continue
+        title=str(_pick_path(row,title_field) or '').strip()
+        if not title:
+            continue
+        link=str(_pick_path(row,url_field) or '') if url_field else ''
+        out.append(dict(title=title[:300],url=link if safe(link) else '',desc=str(row.get('desc') or row.get('summary') or '')[:1200],hot=row.get('hot')))
+    return out
+
 def index_titles(key,ts,items):
     db.execute('delete from headlines where id=?',(key,))
     db.executemany('insert into headlines values(?,?,?,?,?,?)',(
@@ -216,7 +260,9 @@ async def collect(s):
     start=time.monotonic()
     try:
         async with asyncio.timeout(22):
-            if s['url']:
+            if s['url'].startswith('json|'):
+                items=await json_input(s['url'])
+            elif s['url']:
                 items=await rss_input(s['url'])
             else:
                 result=await fetch_service.fetch(FetchRequest(*routes[key],limit=50,cache_policy=CachePolicy.REFRESH))
@@ -229,13 +275,23 @@ async def collect(s):
             x['uid']=hashlib.sha256((key+'|'+str(x.get('url') or '')+'|'+x['title']).encode()).hexdigest()[:20]
             x['text']=(x.get('desc') or x.get('content') or '')[:1200]
         now=int(time.time())
+        sig=hashlib.sha256(json.dumps([(x['uid'],x.get('hot'),x.get('sellPrice')) for x in items],ensure_ascii=False).encode()).hexdigest()
+        prev=db.execute('select ts,items from history where id=? order by ts desc limit 1',(key,)).fetchone()
+        same=False
+        if prev and now-prev[0]<21600:
+            prev_items=unpack(prev[1])
+            prev_sig=hashlib.sha256(json.dumps([(x.get('uid'),x.get('hot'),x.get('sellPrice')) for x in prev_items],ensure_ascii=False).encode()).hexdigest()
+            same=(sig==prev_sig)
         with db:
             members.scan(s,items)
             record(key,now,start,len(items))
             if s['section']=='boards' and '/' in public_cache and not public_cache['/'][3]:
                 public_cache.pop('/')
             index_titles(key,now,items)
-            db.execute('insert or replace into history values(?,?,?)',(key,now,zlib.compress(json.dumps(items,ensure_ascii=False).encode(),3)))
+            if same:
+                db.execute("insert into settings values('dedup_saved','1') on conflict(k) do update set v=cast(cast(v as int)+1 as text)")
+            else:
+                db.execute('insert or replace into history values(?,?,?)',(key,now,zlib.compress(json.dumps(items,ensure_ascii=False).encode(),3)))
             db.execute('update sources set attempt=?,error="" where id=?',(now,key))
     except Exception as e:
         err=short_error(e)
@@ -476,6 +532,8 @@ async def legacy_item(key:str,uid:str):
 @app.get('/api/{key}')
 @app.get('/rss/{key}')
 async def export(request:Request,key:str):
+    if request.url.path.startswith('/rss/') and key in ('events','rising','ai','gold'):
+        return digest.feed(request,key)
     b=snapshot(find(key))
     etag=f'"{b["ts"]}-{len(b["entries"])}"'
     headers={'ETag':etag,'Cache-Control':'public, max-age=60','X-Content-Type-Options':'nosniff'}
@@ -520,7 +578,7 @@ async def sitemap():
 
 @app.get('/sitemap/boards.xml')
 async def boards_map():
-    return xml_links(sitemap_paths()+seo.extra_paths())
+    return xml_links(sitemap_paths()+seo.extra_paths()+digest.extra_paths())
 
 @app.get('/sitemap/{number:int}.xml')
 async def items_map(number:int):
@@ -548,19 +606,24 @@ async def auth(request:Request,user=Depends(HTTPBasic())):
 @app.api_route('/admin',methods=['GET','POST'],dependencies=[Depends(auth)])
 async def admin(request:Request):
     if request.method=='GET':
+        tab=request.query_params.get('tab','')
+        if tab not in ('','overview','sources','content','seo','runtime','members'):
+            tab=''
+        cfg_all=settings()
         counts=rows('''select count(*) total,coalesce(sum(enabled=0),0) disabled,
             coalesce(sum(enabled=1 and attempt=0),0) pending,
             coalesce(sum(enabled=1 and error!=''),0) failed,
             coalesce(sum(enabled=1 and attempt>0 and error=''),0) success from sources''')[0]
-        logs=rows('select a.*,s.name from attempts a join sources s using(id) order by seq desc limit 50')
+        logs=rows('select a.*,s.name from attempts a join sources s using(id) order by seq desc limit 50') if tab in ('','overview','runtime') else []
         health=dict(minutes=int((time.monotonic()-started)/60),busy=len(locks),
             free=round(shutil.disk_usage('data').free/2**30,1),size=round(db.execute('pragma page_count').fetchone()[0]*
             db.execute('pragma page_size').fetchone()[0]/2**20,1),
             retry=db.execute('select count(*) from retries join sources using(id) where enabled=1 and next_ts>0').fetchone()[0],
             auto=center.collecting())
         insights=rows('''select i.uid,i.ts,coalesce(max(h.title),'历史条目') title,coalesce(max(h.id),'') board_id
-            from insights i left join headlines h on h.uid=i.uid group by i.uid order by i.ts desc limit 20''')
-        return render(request,'站点管理','admin',health=health,logs=logs,keys=content.credentials(),usage=ai_count(),insights=insights,counts=counts,seo_stats=seo.dashboard(),ops=members.dashboard(request.query_params.get('user','')[:24]),imported=request.query_params.get("imported")=="1",center=center.dashboard(),runtime=ops.dashboard(),cfg={'proxy':ops.original,**settings()},catalog=sources(True),csrf=csrf)
+            from insights i left join headlines h on h.uid=i.uid group by i.uid order by i.ts desc limit 20''') if tab in ('','content') else []
+        digests=rows('select day,ts,summary from digests order by day desc limit 10') if tab in ('','content') else []
+        return render(request,'站点管理','admin',tab=tab,health=health,logs=logs,keys=content.credentials(),usage=ai_count(),insights=insights,digests=digests,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab in ('','members') else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('','overview') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('','runtime') else {'hits':ops.hits,'misses':ops.misses,'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**cfg_all},catalog=sources(True) if tab in ('','sources','content') else [],csrf=csrf)
     async with request.form() as f:
         if not hmac.compare_digest(str(f.get('csrf','')),csrf):
             raise HTTPException(403)
@@ -588,6 +651,22 @@ async def admin_action(f):
             return await ops.handle(f)
         if f.get('action')=='probe':
             return await ops.probe(f.get('target',''))
+        if f.get('action')=='gen_digest':
+            await digest.generate(use_ai=bool(f.get('use_ai')))
+            return RedirectResponse('/admin#content',303)
+        if f.get('action')=='push_digest':
+            await digest.push_digest()
+            return RedirectResponse('/admin#content',303)
+        if f.get('action')=='preset':
+            if f.get('confirm')!='yes' or f.get('mode') not in ('featured','all'):
+                raise ValueError
+            with db:
+                if f.get('mode')=='featured':
+                    db.execute('update sources set enabled=case when pos<100 then 1 else 0 end')
+                else:
+                    db.execute('update sources set enabled=1')
+            clear_caches()
+            return RedirectResponse('/admin#sources',303)
         if f.get('action')=='ai_now':
             await ai_once()
             clear_caches()
@@ -712,10 +791,16 @@ async def admin_action(f):
                     raise ValueError
                 with db:
                     if not key:
-                        if not safe(f['url']) or not f['url'].startswith('https://') or urlsplit(f['url']).port not in (None,443):
-                            raise ValueError
-                        key='rss-'+secrets.token_hex(6)
-                        db.execute('insert into sources(id,name,section,cat,pos,enabled,url) values(?,?,?,?,?,?,?)',(key,*vals,f['url']))
+                        if f.get('source_type')=='json':
+                            spec=f"json|{f['url'].strip()}|{f.get('json_path','').strip()}|{f.get('json_title','').strip()}|{f.get('json_url','').strip()}"
+                            parse_json_spec(spec)
+                            key='json-'+secrets.token_hex(6)
+                            db.execute('insert into sources(id,name,section,cat,pos,enabled,url) values(?,?,?,?,?,?,?)',(key,*vals,spec))
+                        else:
+                            if not safe(f['url']) or not f['url'].startswith('https://') or urlsplit(f['url']).port not in (None,443):
+                                raise ValueError
+                            key='rss-'+secrets.token_hex(6)
+                            db.execute('insert into sources(id,name,section,cat,pos,enabled,url) values(?,?,?,?,?,?,?)',(key,*vals,f['url']))
                     elif db.execute('update sources set name=?,section=?,cat=?,pos=?,enabled=? where id=?',(*vals,key)).rowcount!=1:
                         raise ValueError
                     if 'seconds' in f:
@@ -831,6 +916,7 @@ members.install(sys.modules[__name__])
 ops.install(sys.modules[__name__])
 center.install(sys.modules[__name__])
 search_tools.install(sys.modules[__name__])
+digest.install(sys.modules[__name__])
 
 @app.get('/discover/suggest')
 async def suggest(q:str='',scope:str='',boards:bool=False):
@@ -890,6 +976,18 @@ def rising(catalog):
 _AI_MODEL_RE=re.compile('模型|GPT|Claude|Gemini|DeepSeek|千问',re.I)
 _AI_ACT_RE=re.compile('发布|上线|推出|开源')
 
+def recent_releases(limit=100):
+    releases=[]
+    seen_uids=set()
+    for r in db.execute("select history.* from history join sources using(id) where enabled=1 and pos<200 order by ts desc limit 120"):
+        for x in allowed(unpack(r['items'])):
+            if _AI_MODEL_RE.search(x['title']) and _AI_ACT_RE.search(x['title']) and x['uid'] not in seen_uids:
+                seen_uids.add(x['uid'])
+                releases.append(dict(x,key=r['id'],ts=r['ts']))
+        if len(releases)>=limit:
+            break
+    return releases
+
 
 @app.get('/{verification}.txt')
 async def verification_file(verification:str):
@@ -948,40 +1046,17 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
     view=request.query_params.get('view') if section=='events' else ''
     climbs=rising(catalog) if view=='rising' else []
     hot=events(catalog,ai,view=='cross') if section in ('events','') and view!='rising' else []
-    releases=[]
-    if section in ('ai-timeline',''):
-        seen_uids=set()
-        for r in db.execute("select history.* from history join sources using(id) where enabled=1 and pos<200 order by ts desc limit 120"):
-            for x in allowed(unpack(r['items'])):
-                if _AI_MODEL_RE.search(x['title']) and _AI_ACT_RE.search(x['title']) and x['uid'] not in seen_uids:
-                    seen_uids.add(x['uid'])
-                    releases.append(dict(x,key=r['id'],ts=r['ts']))
-            if len(releases)>=100:
-                break
+    releases=recent_releases(100) if section in ('ai-timeline','') else []
     prices=[]
     trend=[]
+    brand_trends=[]
     if section in ('gold',''):
-        daily={}
-        gold_sources=group if section else [s for s in catalog if s['section']=='gold']
-        for b in snapshots(gold_sources):
-            target=next((x for x in b['entries'] if x.get('sellPrice') and ('足金' in x['title'] or '黄金饰' in x['title'])),None)
-            if not target:
-                continue
-            prices.append(dict(target,brand=b['name'],key=b['id'],ts=b['ts']))
-            if not section:
-                continue
-            for r in db.execute("select max(ts),items from history where id=? and ts>? group by date(ts,'unixepoch','localtime')",(b['id'],int(time.time())-86400*(30 if days==30 else 7))):
-                for x in allowed(unpack(r[1])):
-                    if x['uid']==target['uid'] and x.get('sellPrice'):
-                        daily.setdefault(stamp(r[0],'%Y-%m-%d'),[]).append(x['sellPrice'])
-                        break
-        prices.sort(key=lambda x:x['sellPrice'])
-        trend=[(day,round(sum(vals)/len(vals),2)) for day,vals in sorted(daily.items())]
+        prices,trend,brand_trends=digest.gold_snapshot(catalog,days)
     briefs=[]
     if not section:
         flash_candidates=[s for s in catalog if s['section']=='flash' and s['attempt'] and not s['error']][:4]
         briefs=snapshots(flash_candidates)
-    response=render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope,result=result,cards=cards,briefs=briefs,prices=prices,trend=trend,stats=stats,group=group,cats=cats,cat=cat,q=q,page=page,ai=ai,days=days,hot=hot,view=view,climbs=climbs,cloud=content.cloud(hot),releases=releases,cfg=settings())
+    response=render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope,result=result,cards=cards,briefs=briefs,prices=prices,trend=trend,brand_trends=brand_trends,stats=stats,group=group,cats=cats,cat=cat,q=q,page=page,ai=ai,days=days,hot=hot,view=view,climbs=climbs,cloud=content.cloud(hot),releases=releases,cfg=settings())
     if cacheable:
         if len(public_cache)>=64:
             public_cache.clear()

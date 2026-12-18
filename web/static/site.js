@@ -113,6 +113,11 @@ if($("#source")){
   for(const key of ["id","name","section","cat","pos","url"])fields[key].value=src[key]??""
   fields.seconds.value=src.seconds||0;fields.pinned.checked=!!src.pinned
   fields.enabled.checked=!!src.enabled;fields.url.disabled=!!src.id;fields.url.required=!src.id;fields.action.hidden=!src.enabled||!src.id
+  if($("#typeWrap"))$("#typeWrap").hidden=!!src.id
+  for(const jf of document.querySelectorAll(".jsonField"))jf.hidden=!!src.id||fields.source_type?.value!=="json"
+ }
+ if(fields.source_type)fields.source_type.onchange=()=>{
+  for(const jf of document.querySelectorAll(".jsonField"))jf.hidden=fields.source_type.value!=="json"
  }
  select.value=new URLSearchParams(location.search).get("edit")||""
  if(select.selectedIndex<0)select.selectedIndex=0
@@ -161,9 +166,14 @@ if($("#source")){
 }
 const chart=$("canvas")
 const all=chart?JSON.parse(chart.dataset.points):[]
+const brandsData=chart?.dataset.brands?JSON.parse(chart.dataset.brands):[]
+const brandColors=["#e5486f","#178aff","#11ae8b","#9b59b6","#e67e22","#2c3e50"]
 const detail=!!$("#range")
 let series=Number($('[data-series][aria-pressed="true"]')?.dataset.series||1)
 let visible=[],positions=[],active=-1
+function selectedBrands(){
+ return [...document.querySelectorAll("#goldBrands input:checked")].map(i=>i.value)
+}
 function label(t){
  if(typeof t==="string")return t.slice(5)
  const d=new Date(t*1000+8*3600000).toISOString()
@@ -191,7 +201,11 @@ function draw(){
   if(output)output.textContent="该时段暂无记录"
   return
  }
- const v=visible.map(p=>p[series]),lo=Math.min(...v),hi=Math.max(...v)
+ const v=visible.map(p=>p[series])
+ const picked=selectedBrands()
+ const brandMap=Object.fromEntries(brandsData.map(b=>[b.name,Object.fromEntries(b.points)]))
+ const extraVals=picked.flatMap(name=>visible.map(p=>brandMap[name]?.[p[0]]).filter(Number.isFinite))
+ const lo=Math.min(...v,...extraVals),hi=Math.max(...v,...extraVals)
  const times=visible.map(p=>typeof p[0]==="number"?p[0]:Date.parse(p[0]))
  const span=times.at(-1)-times[0]
  const steps=hi===lo?0:series===2?Math.min(4,hi-lo):4
@@ -231,8 +245,23 @@ function draw(){
  const j=active<0?visible.length-1:Math.min(active,visible.length-1)
  ctx.save();ctx.setLineDash([4,4]);ctx.globalAlpha=.35;ctx.beginPath();ctx.moveTo(positions[j],top);ctx.lineTo(positions[j],bottom);ctx.stroke();ctx.restore()
  ctx.beginPath();ctx.arc(positions[j],y(v[j]),5,0,2*Math.PI);ctx.fill()
+ const legend=$("#goldLegend")
+ if(legend){
+  legend.replaceChildren()
+  picked.forEach((name,idx)=>{
+   const col=brandColors[idx%brandColors.length]
+   ctx.strokeStyle=col;ctx.lineWidth=2;ctx.beginPath();let started=false
+   visible.forEach((p,i)=>{
+    const val=brandMap[name]?.[p[0]]
+    if(Number.isFinite(val)){if(!started){ctx.moveTo(positions[i],y(val));started=true}else ctx.lineTo(positions[i],y(val))}
+   })
+   ctx.stroke()
+   const tag=document.createElement("span");tag.style.color=col;tag.textContent="● "+name;legend.append(tag)
+  })
+ }
  if(output)output.textContent=label(visible[j][0])+"　"+(series===2?"第 "+v[j]+" 名":chart.dataset.unit+" "+v[j].toLocaleString("zh-CN"))+(v.length===1?" · 仅一次记录":"")
 }
+for(const box of document.querySelectorAll("#goldBrands input"))box.onchange=draw
 if(detail){
  for(const btn of document.querySelectorAll("[data-series]"))btn.onclick=()=>{
   series=Number(btn.dataset.series)
@@ -281,6 +310,15 @@ for(const img of document.querySelectorAll("img.platform")){
 }
 
 if($("#push"))$("#push").onsubmit=e=>{if(!confirm(e.submitter.textContent+"，确认提交本站公开网址？"))e.preventDefault()}
+for(const btn of document.querySelectorAll("[data-copy]")){
+ btn.onclick=async()=>{
+  const text=btn.dataset.copy||""
+  try{
+   await navigator.clipboard.writeText(text)
+   const old=btn.textContent;btn.textContent="已复制";setTimeout(()=>{btn.textContent=old},1800)
+  }catch{prompt("复制内容",text)}
+ }
+}
 
 const coverImage=document.querySelector("img.cover")
 if(coverImage){
