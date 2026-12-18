@@ -57,7 +57,7 @@ def save(f):
     with w.db:
         w.db.executemany('insert or replace into settings values(?,?)',values.items())
     w.public_cache.clear()
-    return RedirectResponse('/admin#searchTools',303)
+    return RedirectResponse('/admin?tab=searchTools',303)
 
 
 def meta(title,section,ctx):

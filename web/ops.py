@@ -156,7 +156,7 @@ async def handle(f):
             except (OSError,sqlite3.Error,ValueError):
                 raise HTTPException(500,'备份或清理失败，请检查磁盘空间和权限')
     w.clear_caches()
-    return RedirectResponse('/admin#'+('storage' if action in ('history','images') else 'runtime'),303)
+    return RedirectResponse('/admin?tab='+('storage' if action in ('history','images') else 'runtime'),303)
 
 def _smtp_ping():
     with smtplib.SMTP_SSL(os.environ['SMTP_HOST'],int(os.getenv('SMTP_PORT') or 465),
@@ -199,4 +199,4 @@ async def probe(target):
                 w.status('probe_status','Webhook 检测失败 · '+w.short_error(exc))
     else:
         raise HTTPException(400,'未知检测目标')
-    return RedirectResponse('/admin#runtime',303)
+    return RedirectResponse('/admin?tab=runtime',303)

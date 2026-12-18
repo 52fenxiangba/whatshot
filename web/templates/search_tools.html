@@ -3,7 +3,7 @@
 <p>每项 10 分，仅检查本站配置和数据，不代表搜索排名或收录。</p>
 <div class="links">{% for label,ok in seo_stats.checks %}<span class="{{'live' if ok}}">{{'✓' if ok else '待完善'}} {{label}}</span>{% endfor %}</div>
 <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="metadata">
-<p>首页在<a class="live" href="#design">网站设置</a>编辑。栏目留空沿用默认值。详情支持 {title}、{brand}、{source}、{rank}、{date}、{summary}。</p>
+<p>首页在<a class="live" href="/admin?tab=design">网站设置</a>编辑。栏目留空沿用默认值。详情支持 {title}、{brand}、{source}、{rank}、{date}、{summary}。</p>
 {% for section,label in seo_stats.sections.items() %}
 <details class="metaFields"><summary>{{label}}</summary>
 {% for field,name in [('title','标题'),('keywords','关键词'),('description','描述')] %}

@@ -54,11 +54,20 @@
 {% elif section=='admin' %}
 
 <aside class="adminMenu" aria-label="管理导航"><strong>管理中心</strong>
-<div class="links">{% for t,l in [('','全部面板'),('overview','概览'),('sources','数据源'),('content','内容/AI'),('seo','SEO'),('runtime','运行'),('members','用户')] %}<a class="{{'chosen' if tab==t}}" href="/admin{{'?tab='~t if t}}">{{l}}</a>{% endfor %}</div>
-{% for key,label in [('overview','运行概况'),('analytics','数据中心'),('tasks','任务与告警'),('transfer','导入导出'),('audit','操作日志'),('sources','数据源'),('runtime','运行设置'),('quality','采集可用率'),('storage','容量与清理'),('collector','采集与代理'),('content','内容与 AI'),('design','网站与 SEO'),('searchTools','搜索优化'),('seo','SEO 与图片'),('members','用户与统计'),('logs','采集日志')] %}<a href="#{{key}}">{{label}}</a>{% endfor %}</aside><div class="adminBody" id="overview"><div class="adminTitle"><h1>站点管理</h1><span>{% if cfg.maintenance=='1' %}维护中 · {% endif %}● 服务已运行 {{health.minutes}} 分钟</span></div>
+{% for group_name,items in [
+  ('总览监控',[('overview','运行概况'),('analytics','数据中心'),('quality','采集可用率'),('logs','采集日志')]),
+  ('采集数据',[('sources','数据源'),('collector','采集与代理'),('tasks','任务与告警'),('transfer','导入导出')]),
+  ('内容优化',[('content','内容与 AI'),('design','网站与 SEO'),('searchTools','搜索优化'),('seo','SEO 与图片')]),
+  ('系统管理',[('runtime','运行设置'),('storage','容量与清理'),('members','用户与统计'),('audit','操作日志')]),
+] %}
+<small>{{group_name}}</small>{% for key,label in items %}<a href="/admin?tab={{key}}" {% if tab==key %}aria-current="page"{% endif %}>{{label}}</a>{% endfor %}
+{% endfor %}</aside><div class="adminBody" id="overview"><div class="adminTitle"><h1>站点管理</h1><span>{% if cfg.maintenance=='1' %}维护中 · {% endif %}● 服务已运行 {{health.minutes}} 分钟</span></div>
 <article class="monitor"><strong>自动采集{{'已启用' if health.auto else '已暂停'}}</strong><span>正在采集 {{health.busy}}</span><span>待重试 {{health.retry}}</span><span>数据库 {{health.size}} MB</span><span>磁盘剩余 {{health.free}} GB</span></article>
-{% if tab in ('','overview') %}{% include 'center.html' %}{% endif %}
-{% if tab in ('','sources') %}
+{% if tab=='overview' %}
+<section class="health">{% for k,name in [('success','采集成功'),('failed','采集失败'),('pending','等待采集'),('disabled','已停用')] %}<a href="/admin?tab=sources&state={{k}}"><strong>{{counts[k]}}</strong>{{name}}</a>{% endfor %}</section>
+{% endif %}
+{% if tab in ('overview','analytics','tasks','transfer','audit') %}{% include 'center.html' %}{% endif %}
+{% if tab=='sources' %}
 <section class="health">{% for k,name in [('success','采集成功'),('failed','采集失败'),('pending','等待采集'),('disabled','已停用')] %}<button data-state="{{k}}"><strong>{{counts[k]}}</strong>{{name}}</button>{% endfor %}</section>
 <p>点击状态筛选下方数据源。再次点击可清除筛选。</p><article id="sources"><h3>数据源与分类 · {{catalog|length}}</h3>
 <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="preset"><input type="hidden" name="confirm" value="yes"><button name="mode" value="featured">一键仅启用精选榜</button><button name="mode" value="all">一键全部启用</button></form>
@@ -74,8 +83,8 @@
 <label class="jsonField" hidden>链接字段（可选，如 url）<input name="json_url" placeholder="url"></label>
 <label><input type="checkbox" name="enabled" checked> 启用</label><button class="primary">保存来源</button><button name="action" value="refresh">立即采集</button></form></article>
 {% endif %}
-{% if tab in ('','runtime') %}{% include 'runtime.html' %}{% endif %}
-{% if tab in ('','content') %}
+{% if tab in ('runtime','quality','storage') %}{% include 'runtime.html' %}{% endif %}
+{% if tab=='content' %}
 <article id="content"><h3>内容与 AI</h3>
 <p>分析任务每 5 分钟最多处理一个热点。开启后会向已配置的模型发送标题、摘要及来源，可能产生费用。今天已请求 {{usage}} 次。</p>
 <div class="credentials">{% for k,v in keys.items() %}<span>{{k}} · {{'已配置' if v else '未配置'}}</span>{% endfor %}</div>
@@ -98,7 +107,7 @@
 <button name="engine" value="bing" {{'disabled' if not keys.INDEXNOW_KEY}}>推送必应 IndexNow</button></form>
 <small>{{cfg.push_status or '暂无推送记录'}}</small></article>
 {% endif %}
-{% if tab in ('','seo') %}
+{% if tab=='design' %}
 <article id="design"><h3>网站与 SEO</h3>
 <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="appearance">
 {% for k,label in [('brand','网站名称'),('logo','Logo 地址（HTTPS）'),('icp','备案号'),('seo','首页标题'),('keywords','关键词'),('description','首页描述'),('top_ad','页首广告文案'),('top_link','页首链接（HTTPS）'),('middle_ad','首页第三个模块下方广告'),('middle_link','首页广告链接（HTTPS）')] %}
@@ -108,15 +117,15 @@
 <div class="moduleGrid">{% for k in layout(cfg) %}<label>{{modules[k]}}<input type="number" min="0" max="999" required name="sort_{{k}}" value="{{cfg.get('sort_'+k,loop.index0*10)}}"></label>{% endfor %}</div>
 <button class="primary">保存网站设置</button></form></article>
 {% endif %}
-{% if tab in ('','runtime') %}
+{% if tab=='collector' %}
 <article id="collector"><h3>采集与页尾广告</h3><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="settings"><label>采集间隔（秒）<input name="interval" type="number" min="300" max="86400" value="{{cfg.interval or 1800}}"></label><label>精确配置（同名覆盖分组）<textarea name="proxy" placeholder='{"github.com":"socks5://127.0.0.1:1080"}'>{{cfg.proxy or '{}'}}</textarea></label><p>内置采集器按网址关键词匹配，未匹配直连。每组填写一个代理和一组域名，留空关闭。自定义 RSS 不使用分组。</p>
 {% for k,title in [('cn','国内'),('intl','国外')] %}
 <label>{{title}}代理<input name="{{k}}_proxy" autocomplete="off" type="password" value="{{cfg.get(k+'_proxy','')}}" placeholder="http(s) 或 socks5"></label>
 <label>{{title}}域名（空格分隔）<textarea name="{{k}}_domains">{{cfg.get(k+'_domains','')}}</textarea></label>{% endfor %}
 <label>广告文案<input name="ad" value="{{cfg.ad}}"></label><label>广告链接<input type="url" name="link" value="{{cfg.link}}"></label><button class="primary">保存配置</button></form></article>
 {% endif %}
-{% if tab in ('','seo') %}
-{% include 'search_tools.html' %}
+{% if tab=='searchTools' %}{% include 'search_tools.html' %}{% endif %}
+{% if tab=='seo' %}
 <article id="seo"><h3>SEO 与图片</h3>
 <p>站点地址　{{base}} · {{'符合自动推送的地址格式' if seo_stats.site_ok else '自动推送需要设置 HTTPS 域名，请检查 SITE_URL'}}</p>
 <div class="metrics"><div>在榜详情<strong>{{seo_stats.titles}}</strong></div><div>归档天数<strong>{{seo_stats.days}}</strong></div><div>热门话题<strong>{{seo_stats.topics}}</strong></div><div>图片缓存记录<strong>{{seo_stats.media}}</strong></div></div>
@@ -132,18 +141,18 @@
 <small>推送记录仅表示接口接收，不代表搜索引擎已收录。</small>
 {% if cfg.image_status %}<p>{{cfg.image_status}}</p>{% endif %}{% if cfg.seo_error %}<p>{{cfg.seo_error}}</p>{% endif %}</article>
 {% endif %}
-{% if tab in ('','members') %}
+{% if tab=='members' %}
 <article id="members"><h3>用户管理 · {{ops.total}} 人</h3>
-<form action="/admin#members"><input name="user" value="{{ops.query}}" placeholder="搜索用户名"><button class="primary">查询</button></form>
+<form action="/admin"><input type="hidden" name="tab" value="members"><input name="user" value="{{ops.query}}" placeholder="搜索用户名"><button class="primary">查询</button></form>
 <small>显示最近注册的 50 个匹配账号。停用会注销该账号的所有设备。</small>
 {% for u in ops.users %}<form class="memberRow" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="member"><input type="hidden" name="mid" value="{{u.mid}}"><b>{{u.name}}</b><small>{{stamp(u.created)}} 注册</small><span>{{'正常' if u.enabled else '已停用'}}</span><button name="enabled" value="{{0 if u.enabled else 1}}">{{'停用' if u.enabled else '启用'}}</button></form>{% endfor %}</article>
 <article><h3>访问统计 · 页面浏览量</h3><div class="metrics">{% for d in ops.days %}<div>{{d.day}}<strong>{{d.n}}</strong></div>{% else %}暂无访问{% endfor %}</div>
 <p>今日访问最多的页面类型</p><div class="links">{% for r in ops.pages %}<span>{{r.page}} · {{r.n}}</span>{% endfor %}</div>
 <h3>运行记录</h3><p>最近自动备份　{{cfg.last_backup or '暂无记录'}}<br>邮件通知　{{cfg.mail_status or '暂无记录'}}<br>最近维护异常　{{cfg.maintenance_error or '无'}}</p></article>
 {% endif %}
-{% if tab in ('','overview','runtime') %}
-<article id="logs"><h3>最近 50 次采集</h3>
-{% for r in logs %}<a class="logrow" href="/admin?edit={{r.id|urlencode}}#sources"><small>{{stamp(r.ts,'%m-%d %H:%M:%S')}}</small><span>{{r.name}}</span><span class="{{'bad' if r.error}}">{{r.error or (r.total|string+' 条')}}</span><small>{{r.duration}} ms</small></a>{% else %}<p>暂无记录，下一次采集完成后显示。</p>{% endfor %}</article>
+{% if tab in ('overview','logs') %}
+<article id="logs"><div class="adminTitle"><h3>{{'最近 50 次采集' if tab=='logs' else '最近 10 次采集'}}</h3>{% if tab=='overview' %}<a href="/admin?tab=logs">查看全部日志 →</a>{% endif %}</div>
+{% for r in logs %}<a class="logrow" href="/admin?tab=sources&edit={{r.id|urlencode}}"><small>{{stamp(r.ts,'%m-%d %H:%M:%S')}}</small><span>{{r.name}}</span><span class="{{'bad' if r.error}}">{{r.error or (r.total|string+' 条')}}</span><small>{{r.duration}} ms</small></a>{% else %}<p>暂无记录，下一次采集完成后显示。</p>{% endfor %}</article>
 {% endif %}</div>
 {% elif section=='archive' %}
 <h1>{{title}}</h1>{% if dates %}<label>跳转日期 <input type="date" id="calendar" min="{{dates[-1]}}" max="{{dates[0]}}" value="{{day}}" data-dates="{{dates|tojson|forceescape}}"></label><small id="dateHint" role="status"></small>{% endif %}<p>按日期回看各平台当天最后一次采集成功的榜单。</p>

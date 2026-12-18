@@ -1,7 +1,8 @@
 {% macro token(action) %}<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{action}}">{% endmacro %}
+{% if tab in ('overview','analytics') %}
 <article id="analytics">
 <div class="adminTitle"><h3>数据中心 · 近七天</h3><button type="button" id="adminTheme">切换后台明暗</button></div>
-{% for warning in center.alerts %}<a class="alarm" href="#quality">{{warning}}</a>{% endfor %}
+{% for warning in center.alerts %}<a class="alarm" href="/admin?tab=quality">{{warning}}</a>{% endfor %}
 <div class="chartGrid">
 {% for key,label in [('pv','页面浏览量'),('rate','采集成功率')] %}
 <div class="trendBox"><strong>{{label}}</strong>
@@ -23,17 +24,24 @@
 <div><h3>热门榜单</h3>{% for r in center.boards %}<a class="rankEntry" href="/board/{{r.id|urlencode}}"><span>{{loop.index}}　{{r.name}}</span><b>{{r.total}}</b></a>{% else %}尚无榜单访问{% endfor %}</div>
 <div><h3>热门搜索词</h3>{% if cfg.terms_on=='1' %}{% for r in center.terms %}<a class="rankEntry" href="/search?q={{r.label|urlencode}}"><span>{{loop.index}}　{{r.label}}</span><b>{{r.total}}</b></a>{% else %}暂无累计达到三次的词{% endfor %}{% else %}统计已关闭，可在任务设置中开启。{% endif %}</div>
 </div><small>浏览量含爬虫和重复访问。折线断点代表当天没有采集记录。</small></article>
+{% endif %}
+{% if tab=='tasks' %}
 <article id="tasks"><h3>定时任务与告警</h3>
 <form method="post">{{token('tasks')}}
 {% for key,label,default in [('schedule','自动采集（受 COLLECT 环境开关限制）','1'),('optimize','每小时检查并优化 SQLite 查询统计','1'),('terms_on','记录搜索词及次数，保留 90 天','0')] %}
 <label><span><input type="checkbox" name="{{key}}" {{'checked' if cfg.get(key,default)=='1'}}> {{label}}</span></label>
 {% endfor %}
 <label>今日成功率低于此值时在后台告警（%，至少采集 10 次）<input type="number" name="threshold" min="0" max="100" value="{{cfg.get('threshold','70')}}" required></label>
-<button class="primary">保存任务设置</button></form><small>最近数据库优化　{{cfg.optimized or '等待首次维护'}} · 运维告警通道：Webhook {{'已配置' if center.channels.webhook else '未配置'}} / 邮件 {{'已配置' if center.channels.email else '未配置'}}（{{cfg.alert_status or '暂无外发记录'}}） · <a href="#collector">调整采集间隔</a></small></article>
+<button class="primary">保存任务设置</button></form><small>最近数据库优化　{{cfg.optimized or '等待首次维护'}} · 运维告警通道：Webhook {{'已配置' if center.channels.webhook else '未配置'}} / 邮件 {{'已配置' if center.channels.email else '未配置'}}（{{cfg.alert_status or '暂无外发记录'}}） · <a href="/admin?tab=collector">调整采集间隔</a></small></article>
+{% endif %}
+{% if tab=='transfer' %}
 <article id="transfer"><h3>数据源导入与导出</h3>
 <p>JSON 包含全部榜单设置和订阅地址，请妥善保管。按 ID 合并并覆盖同名配置，未列出的来源不变。建议先导出留底。</p>
-<form method="post">{{token('export')}}<button>导出 {{catalog|length}} 个榜单</button></form>
+<form method="post">{{token('export')}}<button>导出 {{counts.total}} 个榜单</button></form>
 <form method="post" enctype="multipart/form-data">{{token('import')}}<input type="file" name="file" accept=".json" required>
 <label><span><input type="checkbox" name="confirm" value="yes" required> 确认合并并覆盖配置</span></label><button class="primary">导入 JSON</button></form>
-{% if imported %}<strong>导入完成，请核对下方来源。</strong>{% endif %}</article>
+{% if imported %}<strong>导入完成，请核对「数据源」页面。</strong>{% endif %}</article>
+{% endif %}
+{% if tab=='audit' %}
 <article id="audit"><h3>后台操作日志</h3><div class="rateList">{% for r in center.audit %}<div class="rankEntry"><span>{{stamp(r.ts,'%m-%d %H:%M:%S')}}　{{r.action}}</span><small>{{'已受理' if r.code<400 else '失败'}} · {{r.code}}</small></div>{% else %}暂无操作{% endfor %}</div></article>
+{% endif %}

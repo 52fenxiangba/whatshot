@@ -163,6 +163,11 @@ if($("#source")){
    $("#filter").focus()
   }
  }
+ const initState=new URLSearchParams(location.search).get("state")
+ if(initState){
+  const btn=document.querySelector('.health button[data-state="'+initState+'"]')
+  if(btn)btn.click()
+ }
 }
 const chart=$("canvas")
 const all=chart?JSON.parse(chart.dataset.points):[]
@@ -324,16 +329,4 @@ const coverImage=document.querySelector("img.cover")
 if(coverImage){
  coverImage.onerror=()=>{coverImage.hidden=true}
  if(coverImage.complete&&!coverImage.naturalWidth)coverImage.hidden=true
-}
-
-if(document.querySelector('.adminMenu')){
- const menu=document.querySelectorAll('.adminMenu a')
- function highlight(){
-  for(const link of menu){
-   if(link.hash===(location.hash||'#overview'))link.setAttribute('aria-current','location')
-   else link.removeAttribute('aria-current')
-  }
- }
- highlight()
- window.addEventListener('hashchange',highlight)
 }

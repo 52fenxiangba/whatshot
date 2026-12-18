@@ -193,7 +193,7 @@ async def handle(f):
         except (ValueError,OverflowError,RecursionError):
             raise HTTPException(400,'导入失败，检查格式、重复 ID 和来源地址。未写入任何变更')
         w.clear_caches()
-        return RedirectResponse('/admin?imported=1#transfer',303)
+        return RedirectResponse('/admin?tab=transfer&imported=1',303)
     threshold=int(f['threshold'])
     if not 0<=threshold<=100:
         raise HTTPException(400,'告警阈值应在 0–100 之间')
@@ -201,4 +201,4 @@ async def handle(f):
     values['threshold']=str(threshold)
     with w.db:
         w.db.executemany('insert or replace into settings values(?,?)',values.items())
-    return RedirectResponse('/admin#tasks',303)
+    return RedirectResponse('/admin?tab=tasks',303)

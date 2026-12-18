@@ -603,27 +603,42 @@ async def auth(request:Request,user=Depends(HTTPBasic())):
         members.throttle('admin_fail:'+ip,20,600)
         raise HTTPException(401,headers={'WWW-Authenticate':'Basic'})
 
+ADMIN_TABS=(
+    'overview','analytics','tasks','transfer','audit',
+    'sources','runtime','quality','storage','collector',
+    'content','design','searchTools','seo','members','logs',
+)
+
 @app.api_route('/admin',methods=['GET','POST'],dependencies=[Depends(auth)])
 async def admin(request:Request):
     if request.method=='GET':
         tab=request.query_params.get('tab','')
-        if tab not in ('','overview','sources','content','seo','runtime','members'):
-            tab=''
+        if not tab:
+            if request.query_params.get('edit'):
+                tab='sources'
+            elif request.query_params.get('user'):
+                tab='members'
+            elif request.query_params.get('imported'):
+                tab='transfer'
+            else:
+                tab='overview'
+        if tab not in ADMIN_TABS:
+            tab='overview'
         cfg_all=settings()
         counts=rows('''select count(*) total,coalesce(sum(enabled=0),0) disabled,
             coalesce(sum(enabled=1 and attempt=0),0) pending,
             coalesce(sum(enabled=1 and error!=''),0) failed,
             coalesce(sum(enabled=1 and attempt>0 and error=''),0) success from sources''')[0]
-        logs=rows('select a.*,s.name from attempts a join sources s using(id) order by seq desc limit 50') if tab in ('','overview','runtime') else []
+        logs=rows('select a.*,s.name from attempts a join sources s using(id) order by seq desc limit ?',(50 if tab=='logs' else 10)) if tab in ('overview','logs') else []
         health=dict(minutes=int((time.monotonic()-started)/60),busy=len(locks),
             free=round(shutil.disk_usage('data').free/2**30,1),size=round(db.execute('pragma page_count').fetchone()[0]*
             db.execute('pragma page_size').fetchone()[0]/2**20,1),
             retry=db.execute('select count(*) from retries join sources using(id) where enabled=1 and next_ts>0').fetchone()[0],
             auto=center.collecting())
         insights=rows('''select i.uid,i.ts,coalesce(max(h.title),'历史条目') title,coalesce(max(h.id),'') board_id
-            from insights i left join headlines h on h.uid=i.uid group by i.uid order by i.ts desc limit 20''') if tab in ('','content') else []
-        digests=rows('select day,ts,summary from digests order by day desc limit 10') if tab in ('','content') else []
-        return render(request,'站点管理','admin',tab=tab,health=health,logs=logs,keys=content.credentials(),usage=ai_count(),insights=insights,digests=digests,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab in ('','members') else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('','overview') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('','runtime') else {'hits':ops.hits,'misses':ops.misses,'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**cfg_all},catalog=sources(True) if tab in ('','sources','content') else [],csrf=csrf)
+            from insights i left join headlines h on h.uid=i.uid group by i.uid order by i.ts desc limit 20''') if tab=='content' else []
+        digests=rows('select day,ts,summary from digests order by day desc limit 10') if tab=='content' else []
+        return render(request,'站点管理','admin',tab=tab,health=health,logs=logs,keys=content.credentials() if tab=='content' else {},usage=ai_count() if tab=='content' else 0,insights=insights,digests=digests,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('searchTools','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab=='members' else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('overview','analytics','tasks','transfer','audit') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('runtime','quality','storage') else {'hits':ops.hits,'misses':ops.misses,'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**cfg_all},catalog=sources(True) if tab=='sources' else [],csrf=csrf)
     async with request.form() as f:
         if not hmac.compare_digest(str(f.get('csrf','')),csrf):
             raise HTTPException(403)
@@ -653,10 +668,10 @@ async def admin_action(f):
             return await ops.probe(f.get('target',''))
         if f.get('action')=='gen_digest':
             await digest.generate(use_ai=bool(f.get('use_ai')))
-            return RedirectResponse('/admin#content',303)
+            return RedirectResponse('/admin?tab=content',303)
         if f.get('action')=='push_digest':
             await digest.push_digest()
-            return RedirectResponse('/admin#content',303)
+            return RedirectResponse('/admin?tab=content',303)
         if f.get('action')=='preset':
             if f.get('confirm')!='yes' or f.get('mode') not in ('featured','all'):
                 raise ValueError
@@ -666,11 +681,11 @@ async def admin_action(f):
                 else:
                     db.execute('update sources set enabled=1')
             clear_caches()
-            return RedirectResponse('/admin#sources',303)
+            return RedirectResponse('/admin?tab=sources',303)
         if f.get('action')=='ai_now':
             await ai_once()
             clear_caches()
-            return RedirectResponse('/admin#content',303)
+            return RedirectResponse('/admin?tab=content',303)
         if f.get('action')=='del_insight':
             uid=f.get('uid','')
             if not re.fullmatch('[a-f0-9]{20}',uid):
@@ -678,14 +693,14 @@ async def admin_action(f):
             with db:
                 db.execute('delete from insights where uid=?',(uid,))
             clear_caches()
-            return RedirectResponse('/admin#content',303)
+            return RedirectResponse('/admin?tab=content',303)
         if f.get('action')=='seo':
             seo.save(f)
             clear_caches()
-            return RedirectResponse('/admin#seo',303)
+            return RedirectResponse('/admin?tab=seo',303)
         if f.get('action')=='member':
             members.toggle(int(f['mid']),f['enabled'])
-            return RedirectResponse('/admin#members',303)
+            return RedirectResponse('/admin?tab=members',303)
         if f.get('action')=='content':
             limit=int(f['quota'])
             if not 0<=limit<=100 or len(f['blocked'])>4000 or len(terms(f['blocked']))>100:
@@ -808,9 +823,14 @@ async def admin_action(f):
     except (ValueError,KeyError,TypeError,OverflowError):
         raise HTTPException(400,'请检查表单、R2 和推送凭据，链接须符合地址要求，独立间隔为 0 或 300 至 86400 秒，敏感词最多 100 个')
     clear_caches()
-    if f.get('action') in ('content','push'):
-        return RedirectResponse('/admin#content',303)
-    return RedirectResponse('/admin?edit='+quote(f.get('id','')),303)
+    act=f.get('action','')
+    if act in ('content','push'):
+        return RedirectResponse('/admin?tab=content',303)
+    if act=='appearance':
+        return RedirectResponse('/admin?tab=design',303)
+    if act=='settings':
+        return RedirectResponse('/admin?tab=collector',303)
+    return RedirectResponse('/admin?tab=sources&edit='+quote(f.get('id','')),303)
 
 _EVENT_NOISE_RE=re.compile(r'最新消息|官方回应|最新回应|刚刚|突发|热搜|曝光|视频|来了|重磅|热议')
 

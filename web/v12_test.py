@@ -132,15 +132,22 @@ async def check():
         assert (await c.post('/account', data=dict(action='revoke_rss', csrf=csrf_tok))).status_code == 303
         assert (await c.get('/rss/u/' + token_row[0])).status_code == 404
 
-        # 9. Admin tabs, JSON source creation, preset, gen_digest & push_digest
+        # 9. Admin 16 independent tabs, transfer count, JSON source creation, preset, gen_digest & push_digest
         c.auth = ('admin', 'local-test')
-        assert (await c.get('/admin?tab=sources')).status_code == 200
+        for t in w.ADMIN_TABS:
+            r_tab = await c.get(f'/admin?tab={t}')
+            assert r_tab.status_code == 200, t
+            assert f'href="/admin?tab={t}" aria-current="page"' in r_tab.text, t
+        tr_text = (await c.get('/admin?tab=transfer')).text
+        assert '导出 0 个榜单' not in tr_text and f'导出 {len(w.routes)} 个榜单' in tr_text
         assert (await c.get('/developers')).text.count('/mcp') >= 1
         assert (await c.post('/admin', data=dict(csrf=w.csrf, source_type='json', name='测试JSON', section='boards', cat='科技', pos=5, enabled='on', url='https://api.example.com/hot', json_path='data.items', json_title='title', json_url='link'))).status_code == 303
         assert any(s['id'].startswith('json-') for s in w.sources(True))
-        assert (await c.post('/admin', data=dict(csrf=w.csrf, action='preset', confirm='yes', mode='featured'))).status_code == 303
+        r_pre = await c.post('/admin', data=dict(csrf=w.csrf, action='preset', confirm='yes', mode='featured'))
+        assert r_pre.status_code == 303 and r_pre.headers['location'] == '/admin?tab=sources'
         assert (await c.post('/admin', data=dict(csrf=w.csrf, action='preset', confirm='yes', mode='all'))).status_code == 303
-        assert (await c.post('/admin', data=dict(csrf=w.csrf, action='gen_digest'))).status_code == 303
+        r_gd = await c.post('/admin', data=dict(csrf=w.csrf, action='gen_digest'))
+        assert r_gd.status_code == 303 and r_gd.headers['location'] == '/admin?tab=content'
         with patch.dict(os.environ, ALERT_WEBHOOK_URL='https://hook.example.com/digest'), \
              patch.object(w, 'public_post_json', new=AsyncMock(return_value=200)) as dp:
             assert (await c.post('/admin', data=dict(csrf=w.csrf, action='push_digest'))).status_code == 303
