@@ -57,7 +57,7 @@
 {% for group_name,items in [
   ('总览监控',[('overview','运行概况'),('queue','采集队列'),('failures','采集失败'),('analytics','数据中心'),('quality','采集可用率'),('logs','采集日志')]),
   ('采集数据',[('sources','数据源'),('collector','采集与代理'),('tasks','任务与告警'),('transfer','导入导出')]),
-  ('内容优化',[('content','内容与 AI'),('design','网站与 SEO'),('searchTools','搜索优化'),('seo','SEO 与图片')]),
+  ('内容优化',[('content','内容与 AI'),('friends','友情链接'),('design','网站与 SEO'),('searchTools','搜索优化'),('seo','SEO 与图片')]),
   ('系统管理',[('runtime','运行设置'),('storage','容量与清理'),('members','用户与统计'),('audit','操作日志')]),
 ] %}
 <small>{{group_name}}</small>{% for key,label in items %}<a href="/admin?tab={{key}}" {% if tab==key %}aria-current="page"{% endif %}>{{label}}{% if key=='failures' and counts.failed %}<b class="navBadge">{{counts.failed}}</b>{% endif %}</a>{% endfor %}
@@ -87,6 +87,14 @@
 <label><input type="checkbox" name="enabled" checked> 启用</label><button class="primary">保存来源</button><button name="action" value="refresh">立即采集</button></form></article>
 {% endif %}
 {% if tab in ('runtime','quality','storage') %}{% include 'runtime.html' %}{% endif %}
+{% if tab=='friends' %}
+<article id="friendSettings"><h3>友情链接</h3>
+<p>显示在前台各页底部。每行一个链接，最多 50 个。分类可省略，全部留空可隐藏整个区域。</p>
+<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="friends">
+<label>分类 | 网站名称 | HTTPS 地址<textarea name="friends" rows="9" placeholder="工具|示例站|https://example.com&#10;示例站二|https://example.org">{{cfg.friends}}</textarea></label>
+<button class="primary">保存友情链接</button></form>
+{% if friends %}<a class="live" href="/#friends" target="_blank" rel="noopener">查看首页友链 ↗</a>{% endif %}</article>
+{% endif %}
 {% if tab=='content' %}
 <article id="content"><h3>内容与 AI</h3>
 <p>分析任务每 5 分钟最多处理一个热点。可直接在此填写兼容 OpenAI 的接口地址、模型和密钥（也兼容环境变量），保存后立即生效。今天已请求 {{usage}} 次。</p>
@@ -100,7 +108,7 @@
 <label>AI 每日请求上限（0 关闭，最多 100）<input type="number" name="quota" min="0" max="100" value="{{cfg.quota or 0}}" required></label>
 <label>分析状态<small>{{cfg.ai_status or '暂无调用记录'}}</small></label>
 <label>敏感词 · 每行一个，最多 100 个<textarea name="blocked" rows="5" maxlength="4000">{{cfg.blocked}}</textarea></label>
-<label>友情链接 · 每行 分类|名称|HTTPS 地址，分类可省略<textarea name="friends" rows="5" placeholder="示例站|https://example.com">{{cfg.friends}}</textarea></label>
+<a href="/admin?tab=friends" class="live">管理页脚友情链接 →</a>
 <button class="primary">保存内容设置</button></form>
 <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="target" value="ai"><input type="hidden" name="back" value="content"><button name="action" value="probe">测试 AI 连通性</button><button name="action" value="ai_now" {{'disabled' if not (keys.AI_API_KEY and keys.AI_BASE_URL and keys.AI_MODEL)}}>立即分析一条热点</button></form>
 {% if cfg.probe_status %}<small>{{cfg.probe_status}}</small>{% endif %}
@@ -259,5 +267,15 @@
 {% if cfg.ad and cfg.link and section!='admin' %}<a class="ad" href="{{cfg.link}}" rel="sponsored nofollow">广告　{{cfg.ad}} ↗</a>{% endif %}
 {% if cards and section %}<section class="grid">{% for b in cards %}{{card(b)}}{% endfor %}</section>{% endif %}
 {% if group %}<div class="links">{% if page>1 %}<a href="?scope={{scope}}&cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page-1}}">← 上一页</a>{% endif %}第 {{page}} / {{(group|length+7)//8}} 页{% if group|length>page*8 %}<a href="?scope={{scope}}&cat={{cat|urlencode}}&q={{q|urlencode}}&page={{page+1}}">下一页 →</a>{% endif %}</div>{% endif %}
-{% if friends and not section %}{% for category,links in friends.items() %}<div class="links friends">{{category}}{% for name,link in links %}<a href="{{link}}" rel="noopener" target="_blank">{{name}}</a>{% endfor %}</div>{% endfor %}{% endif %}</main><footer class="foot">{{brand}} · 独立部署版{% if cfg.icp %}　<a href="https://beian.miit.gov.cn/" rel="nofollow">{{cfg.icp}}</a>{% endif %}　<a href="https://github.com/52fenxiangba/whatshot/tree/web-site">GitHub</a>　<a href="/digest">每日简报</a><a href="/archive">每日归档</a><a href="/topics">热门话题</a><a href="/developers">开发者 / MCP</a><a href="/sitemap.xml">站点地图</a></footer>{% if section!='admin' %}<div class="dock" role="navigation" aria-label="手机快捷导航">{% for path,label in [('/','首页'),('/events','热点'),('/news','热榜'),('/search','搜索'),('/account','我的')] %}<a href="{{path}}">{{label}}</a>{% endfor %}</div>{% endif %}</body></html>
+</main>
+{% if friends and section!='admin' %}
+<section id="friends" aria-labelledby="friendsTitle">
+<h2 id="friendsTitle">友情链接</h2>
+{% for category,links in friends.items() %}
+<div class="friendGroup">{% if category!='友情链接' %}<strong>{{category}}</strong>{% endif %}
+<div>{% for name,link in links %}<a href="{{link}}" rel="noopener" target="_blank">{{name}}</a>{% endfor %}</div></div>
+{% endfor %}
+</section>
+{% endif %}
+<footer class="foot">{{brand}} · 独立部署版{% if cfg.icp %}　<a href="https://beian.miit.gov.cn/" rel="nofollow">{{cfg.icp}}</a>{% endif %}　<a href="https://github.com/52fenxiangba/whatshot/tree/web-site">GitHub</a>　<a href="/digest">每日简报</a><a href="/archive">每日归档</a><a href="/topics">热门话题</a><a href="/developers">开发者 / MCP</a><a href="/sitemap.xml">站点地图</a></footer>{% if section!='admin' %}<div class="dock" role="navigation" aria-label="手机快捷导航">{% for path,label in [('/','首页'),('/events','热点'),('/news','热榜'),('/search','搜索'),('/account','我的')] %}<a href="{{path}}">{{label}}</a>{% endfor %}</div>{% endif %}</body></html>
 

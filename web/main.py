@@ -773,7 +773,7 @@ async def auth(request:Request,user=Depends(HTTPBasic())):
 ADMIN_TABS=(
     'overview','queue','failures','analytics','tasks','transfer','audit',
     'sources','runtime','quality','storage','collector',
-    'content','design','searchTools','seo','members','logs',
+    'content','friends','design','searchTools','seo','members','logs',
 )
 
 @app.api_route('/admin',methods=['GET','POST'],dependencies=[Depends(auth)])
@@ -827,6 +827,29 @@ async def admin(request:Request):
         center.log(f.get('action'),response.status_code)
         return response
 
+def friend_settings(raw):
+    friends=[]
+    categories={}
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        parts=[x.strip() for x in line.split('|',2)]
+        if len(parts)==3 and not parts[1].startswith('https://'):
+            group,name,link=parts
+            if not 1<=len(group)<=24:
+                raise ValueError
+            categories[link]=group
+        else:
+            name,link=map(str.strip,line.split('|',1))
+        if not name or not safe(link) or not link.startswith('https://') or len(line)>500:
+            raise ValueError
+        friends.append((name,link))
+    if len(friends)>50:
+        raise ValueError
+    return dict(friends=raw,link_categories=json.dumps(categories,ensure_ascii=False),
+                links=json.dumps(friends,ensure_ascii=False))
+
+
 async def admin_action(f):
     global blocked
     try:
@@ -877,31 +900,23 @@ async def admin_action(f):
         if f.get('action')=='member':
             members.toggle(int(f['mid']),f['enabled'])
             return RedirectResponse('/admin?tab=members',303)
+        if f.get('action')=='friends':
+            try:
+                values=friend_settings(f['friends'])
+            except ValueError:
+                raise HTTPException(400,'请检查友链名称、分类和 HTTPS 地址，每行不超过 500 字，最多 50 条')
+            with db:
+                db.executemany('insert or replace into settings values(?,?)',values.items())
+            clear_caches()
+            return RedirectResponse('/admin?tab=friends',303)
         if f.get('action')=='content':
             limit=int(f['quota'])
             if not 0<=limit<=100 or len(f['blocked'])>4000 or len(terms(f['blocked']))>100:
                 raise ValueError
-            friends=[]
-            categories={}
-            for line in f['friends'].splitlines():
-                if not line.strip():
-                    continue
-                parts=[x.strip() for x in line.split('|',2)]
-                if len(parts)==3 and not parts[1].startswith('https://'):
-                    group,name,link=parts
-                    if not 1<=len(group)<=24:
-                        raise ValueError
-                    categories[link]=group
-                else:
-                    name,link=map(str.strip,line.split('|',1))
-                if not name or not safe(link) or not link.startswith('https://') or len(line)>500:
-                    raise ValueError
-                friends.append((name,link))
-            if len(friends)>50:
-                raise ValueError
             old=blocked
-            values=dict(quota=str(limit),blocked=f['blocked'],friends=f['friends'],
-                        link_categories=json.dumps(categories,ensure_ascii=False),links=json.dumps(friends,ensure_ascii=False))
+            values=dict(quota=str(limit),blocked=f['blocked'])
+            if 'friends' in f:
+                values.update(friend_settings(f['friends']))
             if 'ai_base_url' in f:
                 ai_url=content.normalize_ai_url(f.get('ai_base_url',''))
                 if ai_url and (not safe(ai_url) or not ai_url.startswith('https://') or len(ai_url)>500):

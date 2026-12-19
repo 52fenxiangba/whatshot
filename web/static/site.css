@@ -71,12 +71,12 @@ em.loaded img{opacity:1}
 @media(max-width:960px){.brand{max-width:44vw}.adminTitle{margin:0 0 16px}.moduleGrid,.logrow{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:540px){.moduleGrid{grid-template-columns:1fr}.monitor{display:grid;grid-template-columns:1fr 1fr}.adminTitle h1{margin:10px 0}.adminTitle span{font-size:12px}.admin .links a{padding:6px 9px}#batch{gap:7px;font-size:13px}#batch button{padding:6px 9px}.brand img{width:23px}.open .brand{max-width:35vw}}
 
-.credentials,.friends,.wordcloud{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.credentials,.wordcloud{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .credentials span,.wordcloud a{border-radius:12px;padding:8px 12px;background:var(--bg);font-size:13px}
 #push button{border:1px solid var(--line);padding:10px 16px;border-radius:22px}
 #push button:disabled{opacity:.5;cursor:default}
 .wordcloud h3{margin:0}.wordcloud small{display:inline}.wordcloud a:nth-child(even){color:var(--accent)}
-.friends{margin:54px auto 0;padding:20px;max-width:1180px;overflow-wrap:anywhere}
+
 details.chronology{float:none;margin:8px 0}.chronology summary{color:var(--accent);padding:8px 0}
 .chronology a{display:flex;align-items:baseline;gap:12px;border-left:2px solid var(--accent);padding:8px 14px}
 .chronology small{flex-shrink:0}
@@ -248,3 +248,18 @@ mark{background:color-mix(in srgb,var(--accent) 22%,transparent);color:inherit;p
 .jobBatch .rateList a{flex-wrap:wrap}
 .jobBatch .rateList small{white-space:normal}
 #queueLive .metrics{grid-template-columns:repeat(auto-fit,minmax(95px,1fr))}
+#friends{max-width:1180px;width:calc(100% - 48px);margin:44px auto 0;padding:20px 24px;background:var(--card);border:1px solid var(--line);border-radius:16px;overflow-wrap:anywhere}
+#friends h2{font-size:17px;text-align:left;line-height:1.4;margin:0 0 10px;border-left:4px solid var(--accent);padding-left:10px}
+.friendGroup,.friendGroup div{display:flex;align-items:baseline;gap:4px 24px;flex-wrap:wrap}
+.friendGroup div{flex:1;min-width:0}
+.friendGroup strong{color:var(--mut);font-size:14px;max-width:100%}
+.friendGroup a{font-size:14px;padding:8px 0}
+.friendGroup a:hover,.friendGroup a:focus-visible{text-decoration:underline;text-underline-offset:4px}
+.friendGroup+.friendGroup{border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
+#friends+.foot{margin-top:24px}
+#friendSettings label,#friendSettings textarea{width:100%}
+@media(max-width:600px){
+#friends{width:calc(100% - 28px);padding:16px}
+.friendGroup{display:block}
+.friendGroup a{padding:12px 0}
+}

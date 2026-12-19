@@ -34,7 +34,18 @@ async def check():
         assert '/feature/ai.html' in (await c.get('/sitemap/topics.xml')).text
         assert '/sitemap/topics.xml' in (await c.get('/sitemap.xml')).text
         assert (await post(action='content',quota=0,blocked='',friends='工具|示例|https://example.org')).status_code==303
-        assert 'friends">工具' in (await c.get('/')).text
+        assert '<strong>工具</strong>' in (await c.get('/')).text
+        assert (await post(action='friends',friends='坏|javascript:alert(1)')).status_code==400
+        assert 'https://example.org' in w.settings()['friends']
+        assert (await post(action='friends',friends='站点|https://example.net\n工具|工具站|https://example.org')).status_code==303
+        assert (await post(action='content',quota=0,blocked='')).status_code==303
+        for url in ('/','/events','/news','/search','/archive'):
+            html=(await c.get(url)).text
+            assert html.count('id="friends"')==1 and 'href="https://example.net"' in html
+            assert html.index('</main>')<html.index('id="friends"')<html.index('<footer class="foot">')
+        assert 'id="friends"' not in (await c.get('/admin?tab=friends')).text
+        assert (await post(action='friends',friends='')).status_code==303
+        assert 'id="friends"' not in (await c.get('/events')).text
         path='/item/weibo/'+'a'*20+'.html'
         page=await c.get(path+'?private=1',headers={'User-Agent':'Baiduspider'})
         assert '<title>人工智能产业发展 · 微博 #1</title>' in page.text
