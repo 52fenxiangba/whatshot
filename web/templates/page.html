@@ -55,7 +55,7 @@
 
 <aside class="adminMenu" aria-label="管理导航"><strong>管理中心</strong>
 {% for group_name,items in [
-  ('总览监控',[('overview','运行概况'),('failures','采集失败'),('analytics','数据中心'),('quality','采集可用率'),('logs','采集日志')]),
+  ('总览监控',[('overview','运行概况'),('queue','采集队列'),('failures','采集失败'),('analytics','数据中心'),('quality','采集可用率'),('logs','采集日志')]),
   ('采集数据',[('sources','数据源'),('collector','采集与代理'),('tasks','任务与告警'),('transfer','导入导出')]),
   ('内容优化',[('content','内容与 AI'),('design','网站与 SEO'),('searchTools','搜索优化'),('seo','SEO 与图片')]),
   ('系统管理',[('runtime','运行设置'),('storage','容量与清理'),('members','用户与统计'),('audit','操作日志')]),
@@ -67,6 +67,7 @@
 {% if tab=='overview' %}
 <section class="health">{% for k,name in [('success','采集成功'),('failed','采集失败'),('pending','等待采集'),('disabled','已停用')] %}<a href="{{'/admin?tab=failures' if k=='failed' else '/admin?tab=sources&state='~k}}"><strong>{{counts[k]}}</strong>{{name}}</a>{% endfor %}</section>
 {% endif %}
+{% if tab=='queue' %}{% include 'queue.html' %}{% endif %}
 {% if tab=='failures' %}{% include 'failures.html' %}{% endif %}
 {% if tab in ('overview','analytics','tasks','transfer','audit') %}{% include 'center.html' %}{% endif %}
 {% if tab=='sources' %}

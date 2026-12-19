@@ -164,7 +164,16 @@ def classify_error(exc):
     reason, advice = explain_code(code, short)
     if code == 'ERROR' and msg:
         reason = f'{reason} · {msg[:80]}'
-    return dict(short=short, code=code, http_status=http_status, reason=reason, advice=advice, target=target)
+    retry_after=0
+    if http_status==429:
+        from email.utils import parsedate_to_datetime
+        value=raw.response.headers.get('retry-after','').strip()
+        try:
+            seconds=int(value) if value.isdigit() else int(parsedate_to_datetime(value).timestamp()-time.time())
+            retry_after=min(86400,max(0,seconds))
+        except (ValueError,TypeError,OverflowError):
+            pass
+    return dict(short=short, code=code, http_status=http_status, reason=reason, advice=advice, target=target,retry_after=retry_after)
 
 
 @contextmanager
@@ -356,7 +365,8 @@ def install(module):
 def due(now, interval):
     return w.rows("""select s.* from sources s left join retries r using(id)
         left join preferences p using(id) left join pauses a using(id)
-        where enabled=1 and case when a.until_ts is not null then a.until_ts<=?
+        where enabled=1 and not exists(select 1 from jobs j where j.id=s.id and j.state in ('waiting','running','paused'))
+        and case when a.until_ts is not null then a.until_ts<=?
             when r.next_ts>0 then r.next_ts<=?
             else attempt<?-coalesce(nullif(p.seconds,0),?) end
         order by case when r.next_ts>0 or a.until_ts is not null then 0 else 1 end,
@@ -573,12 +583,14 @@ async def probe(target,back='runtime'):
             w.status('probe_status','未配置国内代理地址')
         else:
             try:
+                started=time.monotonic()
                 async with httpx.AsyncClient(proxy=cn_proxy,timeout=8,trust_env=False) as client:
                     r=await client.head('https://www.baidu.com')
-                w.status('probe_status',f'国内代理连通正常 (HTTP {r.status_code})')
+                state='连通正常' if 200<=r.status_code<400 else '可达，目标响应异常'
+                w.status('probe_status',f'国内代理{state} · HTTP {r.status_code} · {round((time.monotonic()-started)*1000)} ms')
             except Exception as exc:
                 w.status('probe_status','国内代理检测失败 · '+w.short_error(exc))
     else:
         raise HTTPException(400,'未知检测目标')
-    dest=back if back in ('content','collector','runtime') else 'runtime'
+    dest=back if back in ('content','collector','runtime','queue') else 'runtime'
     return RedirectResponse('/admin?tab='+dest,303)

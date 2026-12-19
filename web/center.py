@@ -148,7 +148,7 @@ def dashboard():
         audit=w.rows('select * from admin_log order by seq desc limit 30'))
 
 
-actions={'metadata':'搜索配置','dead':'导出死链','tasks':'定时任务','export':'导出数据源','import':'导入数据源','settings':'采集与代理',
+actions={'queue':'管理采集队列','metadata':'搜索配置','dead':'导出死链','tasks':'定时任务','export':'导出数据源','import':'导入数据源','settings':'采集与代理',
          'runtime':'运行设置','purge':'清空页面缓存','history':'清理历史','images':'清理图片',
          'seo':'SEO 设置','member':'用户状态','content':'内容设置','push':'搜索推送',
          'batch':'批量启停','appearance':'网站设置','refresh':'手动采集',

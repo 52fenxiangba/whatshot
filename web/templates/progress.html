@@ -1,0 +1,16 @@
+<div id="queueLive" aria-live="polite">
+<div class="metrics">{% for k in ['waiting','running','paused','done','failed','cancelled'] %}<div>{{queue.labels[k]}}<strong>{{queue.counts.get(k,0)}}</strong></div>{% endfor %}</div>
+<p>当前全部采集占用 {{queue.busy|length}} / {{cfg.concurrency or 4}}　{{queue.busy|join(' · ')}}</p>
+<small>手动队列统计包含保留的批次。每 5 秒刷新进度，优先显示未结束批次。</small>
+{% for batch in queue.batches %}
+<section class="jobBatch">
+<div class="adminTitle"><strong>#{{batch.batch}} · {{'国内代理' if batch.force_cn else '默认策略'}} · {{stamp(batch.created)}}</strong><small>已结束 {{batch.finished}} / {{batch.total}}</small></div>
+<progress value="{{batch.finished}}" max="{{batch.total}}" aria-label="批次进度"></progress>
+{% if batch.waiting or batch.paused %}<form method="post">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="queue"><input type="hidden" name="batch" value="{{batch.batch}}">
+{% if batch.waiting %}<button name="op" value="first">优先执行</button><button name="op" value="pause">暂停</button>{% endif %}
+{% if batch.paused %}<button name="op" value="resume">继续</button>{% endif %}
+<button name="op" value="cancel">取消未开始任务</button></form>{% endif %}
+{% for t in batch.tasks %}<div class="rankEntry"><span>{{t.name}}</span><small>{{queue.labels[t.state]}}　{{t.result}}</small></div>{% endfor %}
+</section>{% else %}<p>暂无手动批次。可在采集失败页选择渠道重试。</p>{% endfor %}
+</div>

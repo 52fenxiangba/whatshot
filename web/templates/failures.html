@@ -11,7 +11,7 @@
 <div class="adminNotice severe">一级告警：大量渠道采集失败（{{failures.total_failed}} / {{failures.attempted_total}}，占比 {{failures.fail_ratio}}%），请优先检查服务器外网连通性或国内代理状态。</div>
 {% endif %}
 {% if cfg.retry_status %}
-<div class="retryBanner" role="status">{{cfg.retry_status}}</div>
+<div class="retryBanner" role="status">{{cfg.retry_status}}　<a href="/admin?tab=queue">查看队列 →</a></div>
 {% endif %}
 {% if failures.total_failed %}
 <div class="links failFilters">

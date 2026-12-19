@@ -330,3 +330,19 @@ if(coverImage){
  coverImage.onerror=()=>{coverImage.hidden=true}
  if(coverImage.complete&&!coverImage.naturalWidth)coverImage.hidden=true
 }
+
+if(document.querySelector('#queueLive')){
+ const live=document.querySelector('#queueLive')
+ async function updateJobs(){
+  try{
+   if(!document.hidden&&!live.contains(document.activeElement)){
+    const r=await fetch('/admin?tab=queue&progress=1',{cache:'no-store'})
+    if(r.ok){
+     const next=new DOMParser().parseFromString(await r.text(),'text/html').querySelector('#queueLive')
+     if(next&&!live.contains(document.activeElement)&&!live.querySelector('button:hover'))live.replaceChildren(...next.childNodes)
+    }
+   }
+  }catch{ /* 下一轮重试，保留上次进度 */ }finally{setTimeout(updateJobs,5000)}
+ }
+ setTimeout(updateJobs,5000)
+}

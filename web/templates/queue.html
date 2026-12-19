@@ -1,0 +1,14 @@
+<article>
+<div class="adminTitle"><h3>采集任务队列</h3><a class="live" href="/admin?tab=failures">从失败诊断批量重试 →</a></div>
+<p>手动重试优先于定时采集。暂停和取消只影响本批尚未启动的任务，已开始的采集会正常结束。取消后来源仍按原有定时策略运行。</p>
+{% include 'progress.html' %}
+</article>
+<article><h3>国内代理检测</h3>
+<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="back" value="queue"><input type="hidden" name="target" value="cn_proxy"><button name="action" value="probe" class="primary">检测百度首页响应时间</button></form>
+<small>{{cfg.probe_status or '使用已保存的国内代理发出 HEAD 请求'}}</small></article>
+<article><div class="adminTitle"><h3>数据新鲜度</h3><a href="/admin?tab=queue">刷新统计 ↻</a></div>
+<p>覆盖启用的榜单。连续 72 小时未恢复的失败源优先列出。内容变化根据条目、顺序、热度和售价判断，升级前以最后快照估算。</p>
+{% for label,rows in queue.groups.items() %}
+<details class="jobBatch"><summary>{{label}} · {{rows|length}}</summary><div class="rateList">
+{% for r in rows %}<a href="/admin?tab=sources&amp;edit={{r.id|urlencode}}"><span>{{r.name}} {{r.error}}</span><small>成功 {{stamp(r.last_ok) if r.last_ok else '暂无'}} · 变化 {{stamp(r.changed) if r.changed else '暂无'}}</small></a>{% endfor %}
+</div></details>{% endfor %}</article>

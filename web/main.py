@@ -1,5 +1,5 @@
 import sys
-from web import content, members, seo, ops, center, search_tools, digest
+from web import content, members, seo, ops, center, search_tools, digest, queueing
 import zlib, shutil, unicodedata
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
 from contextlib import asynccontextmanager, suppress
@@ -245,7 +245,8 @@ def sync_titles():
             if r['latest']!=r['indexed_ts']:
                 index_titles(r['id'],r['latest'],snapshot(r)['entries'])
 
-def record(key,now,start,total,error='',*,route='direct',used_cn=0,code='',http_status=0,detail='',target=''):
+def record(key,now,start,total,error='',*,route='direct',used_cn=0,code='',http_status=0,detail='',target='',changed=True,retry_after=0):
+    queueing.observe(key,now,error,changed)
     center.record(now,error)
     dur=round((time.monotonic()-start)*1000)
     code_val=code or ('OK' if not error else '')
@@ -257,10 +258,14 @@ def record(key,now,start,total,error='',*,route='direct',used_cn=0,code='',http_
         prior=db.execute('select tries from retries where id=?',(key,)).fetchone()
         tries=prior[0]+1 if prior else 1
         paused=tries>=3 or db.execute('select 1 from pauses where id=?',(key,)).fetchone()
-        retry=0 if paused else now+(60 if tries==1 else 180)
+        delays={'HTTP_403':(1800,3600,21600),'HTTP_404':(3600,21600,86400),
+                'HTTP_429':(900,1800,3600),'PROXY_ERROR':(120,600,3600),
+                'PARSE_ERROR':(900,3600,21600),'EMPTY_DATA':(300,900,3600)}
+        delay=max(retry_after,delays.get(code,(60,180,3600))[2 if paused else tries-1])
+        retry=0 if paused else now+delay
         db.execute('insert or replace into retries values(?,?,?)',(key,retry,tries if retry else 0))
         if paused:
-            db.execute('insert or replace into pauses values(?,?)',(key,now+3600))
+            db.execute('insert or replace into pauses values(?,?)',(key,now+delay))
     else:
         db.execute('delete from pauses where id=?',(key,))
         db.execute('delete from retries where id=?',(key,))
@@ -355,13 +360,14 @@ async def collect(s,force_cn=False):
         sig=hashlib.sha256(json.dumps([(x['uid'],x.get('hot'),x.get('sellPrice')) for x in items],ensure_ascii=False).encode()).hexdigest()
         prev=db.execute('select ts,items from history where id=? order by ts desc limit 1',(key,)).fetchone()
         same=False
-        if prev and now-prev[0]<21600:
+        if prev:
             prev_items=unpack(prev[1])
             prev_sig=hashlib.sha256(json.dumps([(x.get('uid'),x.get('hot'),x.get('sellPrice')) for x in prev_items],ensure_ascii=False).encode()).hexdigest()
             same=(sig==prev_sig)
         with db:
             members.scan(s,items)
-            record(key,now,start,len(items),route=route,used_cn=used_cn,code='OK',detail=detail,target=target)
+            record(key,now,start,len(items),route=route,used_cn=used_cn,code='OK',detail=detail,target=target,changed=not same)
+            same=same and now-prev[0]<21600
             if s['section']=='boards' and '/' in public_cache and not public_cache['/'][4]:
                 public_cache.pop('/',None)
             if not same or not db.execute('select 1 from headlines where id=? limit 1',(key,)).fetchone():
@@ -384,7 +390,7 @@ async def collect(s,force_cn=False):
                 detail=f"直连失败({info['code']}: {err})" + ('' if ops.cn_proxy else '，当前未配置国内代理')
         with db:
             now=int(time.time())
-            record(key,now,start,0,err,route=route,used_cn=used_cn,code=info['code'],http_status=info['http_status'],detail=detail,target=target)
+            record(key,now,start,0,err,route=route,used_cn=used_cn,code=info['code'],http_status=info['http_status'],detail=detail,target=target,retry_after=info.get('retry_after',0))
             db.execute('update sources set attempt=?,error=? where id=?',(now,err,key))
         return dict(ok=False,total=0,duration=round((time.monotonic()-start)*1000),route=route,used_cn=used_cn,code=info['code'],error=err,detail=detail)
     finally:
@@ -407,7 +413,7 @@ async def scheduler():
                     cleanup=now+3600
                 cfg=settings()
                 interval=int(cfg.get('interval',1800))
-                free=max(0,ops.concurrency-len(locks))
+                free=max(0,ops.concurrency-len(locks)-queueing.waiting())
                 due=ops.due(now,interval) if free and cfg.get('schedule','1')=='1' else []
                 pending=[s for s in due if s['id'] not in locks]
                 for source in pending[:free]:
@@ -419,11 +425,15 @@ async def scheduler():
 @asynccontextmanager
 async def lifespan(app):
     sync_titles()
+    manual=asyncio.create_task(queueing.worker())
     seo_task=asyncio.create_task(seo.jobs())
     maintenance=asyncio.create_task(members.maintenance())
     ai_task=asyncio.create_task(ai_loop())
     task=asyncio.create_task(scheduler()) if os.getenv('COLLECT','1')=='1' else None
     yield
+    manual.cancel()
+    with suppress(asyncio.CancelledError):
+        await manual
     seo_task.cancel()
     with suppress(asyncio.CancelledError):
         await seo_task
@@ -630,7 +640,7 @@ async def cached_html(request,cache_key,builder,*,ttl_override=0,version=None,ha
 @app.get('/item/{key}/{uid}.html')
 async def board(request:Request,key:str,uid:str='',ts:int=0):
     s=find(key)
-    if not uid and not ts and not s['attempt'] and center.collecting() and len(locks)<ops.concurrency and key not in locks:
+    if not uid and not ts and not s['attempt'] and center.collecting() and len(locks)<ops.concurrency and key not in locks and not queueing.occupied(key) and not queueing.waiting():
         _spawn_bg(collect(s))
     if not 0<=ts<=9999999999:
         raise HTTPException(400,'时间无效')
@@ -761,7 +771,7 @@ async def auth(request:Request,user=Depends(HTTPBasic())):
         raise HTTPException(401,headers={'WWW-Authenticate':'Basic'})
 
 ADMIN_TABS=(
-    'overview','failures','analytics','tasks','transfer','audit',
+    'overview','queue','failures','analytics','tasks','transfer','audit',
     'sources','runtime','quality','storage','collector',
     'content','design','searchTools','seo','members','logs',
 )
@@ -779,6 +789,9 @@ async def admin(request:Request):
                 tab='transfer'
             else:
                 tab='overview'
+        if tab=='queue' and request.query_params.get('progress')=='1':
+            html=templates.get_template('progress.html').render(queue=queueing.dashboard(True),csrf=csrf,cfg=settings())
+            return HTMLResponse(html,headers={'Cache-Control':'no-store','X-Frame-Options':'DENY'})
         if tab not in ADMIN_TABS:
             tab='overview'
         cfg_all=settings()
@@ -799,7 +812,7 @@ async def admin(request:Request):
         cn_cfg=ops.cn_proxy_view(cfg_all) if tab=='collector' else {}
         global_alerts=center.alerts_summary()
         failures=ops.failures_dashboard(request.query_params.get('code',''),request.query_params.get('route',''),request.query_params.get('q','')) if tab=='failures' else {}
-        return render(request,'站点管理','admin',tab=tab,health=health,logs=logs,keys=content.credentials(cfg_all) if tab=='content' else {},usage=ai_count() if tab=='content' else 0,insights=insights,digests=digests,cn_routed_count=cn_routed_count,cn_cfg=cn_cfg,cn_configured=bool(ops.cn_proxy),global_alerts=global_alerts,failures=failures,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('searchTools','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab=='members' else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('overview','analytics','tasks','transfer','audit') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('runtime','quality','storage') else {'hits':ops.hits,'misses':ops.misses,'hit_rate':0.0,'cache_pages':len(public_cache),'cache_mem':len(_mem_cache),'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**{k:v for k,v in cfg_all.items() if k not in ('ai_api_key','cn_pass','cn_proxy')}},catalog=sources(True) if tab=='sources' else [],csrf=csrf)
+        return render(request,'站点管理','admin',tab=tab,queue=queueing.dashboard() if tab=='queue' else {},health=health,logs=logs,keys=content.credentials(cfg_all) if tab=='content' else {},usage=ai_count() if tab=='content' else 0,insights=insights,digests=digests,cn_routed_count=cn_routed_count,cn_cfg=cn_cfg,cn_configured=bool(ops.cn_proxy),global_alerts=global_alerts,failures=failures,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('searchTools','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab=='members' else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('overview','analytics','tasks','transfer','audit') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('runtime','quality','storage') else {'hits':ops.hits,'misses':ops.misses,'hit_rate':0.0,'cache_pages':len(public_cache),'cache_mem':len(_mem_cache),'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**{k:v for k,v in cfg_all.items() if k not in ('ai_api_key','cn_pass','cn_proxy')}},catalog=sources(True) if tab=='sources' else [],csrf=csrf)
     async with request.form() as f:
         if not hmac.compare_digest(str(f.get('csrf','')),csrf):
             raise HTTPException(403)
@@ -817,6 +830,8 @@ async def admin(request:Request):
 async def admin_action(f):
     global blocked
     try:
+        if f.get('action')=='queue':
+            return queueing.control(f)
         if f.get('action')=='metadata':
             return search_tools.save(f)
         if f.get('action')=='dead':
@@ -988,25 +1003,7 @@ async def admin_action(f):
                 ops.configure(settings())
                 config.ROUTE_PROXY=merged
         elif f.get('action')=='retry_batch':
-            raw_ids=json.loads(f.get('ids','[]'))
-            force_cn=(f.get('force_cn')=='1')
-            if force_cn and not ops.cn_proxy:
-                raise HTTPException(400,'未配置国内代理，请先在「采集与代理」中填写')
-            if not isinstance(raw_ids,list) or not 1<=len(raw_ids)<=10:
-                raise ValueError
-            targets=[find(k) for k in raw_ids if isinstance(k,str)]
-            with db:
-                db.executemany('delete from pauses where id=?',[(s['id'],) for s in targets])
-                db.executemany('delete from retries where id=?',[(s['id'],) for s in targets])
-            async def _run_batch(srcs,use_cn):
-                for src in srcs:
-                    try:
-                        await (collect(src,force_cn=True) if use_cn else collect(src))
-                    except Exception:
-                        pass
-            _spawn_bg(_run_batch(targets,force_cn))
-            status('retry_status',f"已提交 {len(targets)} 个渠道后台重试（{'强制国内代理' if force_cn else '按默认策略'}），请稍后刷新查看结果")
-            clear_caches()
+            queueing.submit(json.loads(f.get('ids','[]')),f.get('force_cn')=='1')
             return RedirectResponse('/admin?tab=failures',303)
         elif f.get('action')=='unpause_all':
             with db:
@@ -1030,8 +1027,11 @@ async def admin_action(f):
                 force_cn=(f.get('force_cn')=='1')
                 if force_cn and not ops.cn_proxy:
                     raise HTTPException(400,'未配置国内代理，请先在「采集与代理」中填写')
+                if queueing.occupied(key):
+                    raise HTTPException(409,'请在采集队列管理已有任务')
                 if key in locks or len(locks)>=ops.concurrency:
-                    raise HTTPException(409,'采集任务繁忙，请稍后重试')
+                    queueing.submit([key],force_cn)
+                    return RedirectResponse('/admin?tab=queue',303)
                 src=find(key)
                 res=await (collect(src,force_cn=True) if force_cn else collect(src))
                 if f.get('back')=='failures':
@@ -1194,6 +1194,7 @@ async def ai_loop():
 seo.install(sys.modules[__name__])
 members.install(sys.modules[__name__])
 ops.install(sys.modules[__name__])
+queueing.install(sys.modules[__name__])
 center.install(sys.modules[__name__])
 search_tools.install(sys.modules[__name__])
 digest.install(sys.modules[__name__])

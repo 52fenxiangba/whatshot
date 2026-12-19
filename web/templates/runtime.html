@@ -13,7 +13,7 @@
 {% endif %}
 {% if tab=='quality' %}
 <article id="quality"><h3>采集可用率</h3>
-<p>按保留的采集记录计算，最差优先。连续失败三次暂停一小时，探测成功后恢复，也可点击来源手动采集。</p>
+<p>按保留的采集记录计算，最差优先。连续失败三次按错误类型暂停 1 至 24 小时，探测成功后恢复，也可点击来源手动采集。</p>
 <strong>自动暂停 · {{runtime.paused|length}}</strong>
 <div class="rateList">{% for r in runtime.paused %}<a href="/admin?tab=sources&edit={{r.id|urlencode}}">{{r.name}} · {{stamp(r.until_ts)}} 后探测</a>{% endfor %}</div>
 <div class="links">{% for r in runtime.reasons %}<span>{{r.error}} × {{r.n}}</span>{% else %}暂无失败记录{% endfor %}</div>
