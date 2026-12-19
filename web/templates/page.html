@@ -123,12 +123,27 @@
 <button class="primary">保存网站设置</button></form></article>
 {% endif %}
 {% if tab=='collector' %}
-<article id="collector"><h3>采集与页尾广告</h3><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="settings"><label>采集间隔（秒）<input name="interval" type="number" min="300" max="86400" value="{{cfg.interval or 1800}}"></label><label>精确配置（同名覆盖分组）<textarea name="proxy" placeholder='{"github.com":"socks5://127.0.0.1:1080"}'>{{cfg.proxy or '{}'}}</textarea></label><p>内置采集器按网址关键词匹配，未匹配直连。如果服务器在海外，填好「国内代理」并勾选自动回退即可对所有直连失败站点自动切到国内代理重试（国内域名可留空）。</p>
-{% for k,title in [('cn','国内'),('intl','国外')] %}
-<label>{{title}}代理<input name="{{k}}_proxy" autocomplete="off" type="password" value="{{cfg.get(k+'_proxy','')}}" placeholder="http(s) 或 socks5"></label>
-<label>{{title}}域名（空格分隔{{'，可选' if k=='cn'}}）<textarea name="{{k}}_domains">{{cfg.get(k+'_domains','')}}</textarea></label>{% endfor %}
-<label><span><input type="checkbox" name="cn_fallback" {{'checked' if cfg.get('cn_fallback','1')=='1'}}> 国外 IP 无法访问时自动切到国内代理重试（推荐海外服务器开启）</span></label>
-<label>广告文案<input name="ad" value="{{cfg.ad}}"></label><label>广告链接<input type="url" name="link" value="{{cfg.link}}"></label><button class="primary">保存配置</button></form>
+<article id="collector"><h3>国内采集代理</h3>
+<form method="post" class="proxyForm">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="settings">
+<label class="proxyCheck"><span><input type="checkbox" name="cn_fallback" {{'checked' if cn_cfg.enabled}}> 启用国内代理</span></label>
+<p class="proxyHint">开启后，国外服务器直连失败或返回空数据时自动通过国内代理直接访问，无需配置域名。</p>
+<div class="proxyRow3">
+<label>协议<select name="cn_scheme">{% for val,label in [('socks5','SOCKS5'),('http','HTTP'),('https','HTTPS')] %}<option value="{{val}}" {{'selected' if cn_cfg.scheme==val}}>{{label}}</option>{% endfor %}</select></label>
+<label>代理 IP<input name="cn_host" value="{{cn_cfg.host}}" placeholder="172.19.0.1" autocomplete="off"></label>
+<label>端口<input name="cn_port" type="number" min="1" max="65535" value="{{cn_cfg.port}}" placeholder="11080"></label>
+</div>
+<small class="proxyHint">SOCKS5 请填写 IPv4 地址。使用宿主机 SSH 隧道时填写容器可达的网关地址。</small>
+<div class="proxyRow2">
+<label>账号（选填）<input name="cn_user" autocomplete="off" value="{{cn_cfg.user}}" placeholder="选填"></label>
+<label>密码<input name="cn_pass" type="password" value="" autocomplete="new-password" placeholder="{{'留空保留原密码' if cn_cfg.has_pass else '选填'}}"><small>更换地址或账号时重填密码。清空账号并留空密码可取消认证。</small></label>
+</div>
+<h3 class="proxySection">采集间隔与页尾广告</h3>
+<label>采集间隔（秒）<input name="interval" type="number" min="300" max="86400" value="{{cfg.interval or 1800}}"></label>
+<label>广告文案<input name="ad" value="{{cfg.ad}}"></label>
+<label>广告链接<input type="url" name="link" value="{{cfg.link}}"></label>
+<button class="primary">保存配置</button>
+</form>
 <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="back" value="collector"><input type="hidden" name="target" value="cn_proxy"><button name="action" value="probe">测试国内代理连通性</button><small>当前已自动切至国内代理的源：{{cn_routed_count}} 个{% if cfg.probe_status %} · {{cfg.probe_status}}{% endif %}</small></form></article>
 {% endif %}
 {% if tab=='searchTools' %}{% include 'search_tools.html' %}{% endif %}

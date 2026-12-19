@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
+import ipaddress
 import json
 import os
 import re
@@ -11,7 +12,7 @@ import ssl
 import time
 from html import escape
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -40,6 +41,88 @@ def use_cn_proxy():
 
 def should_use_cn(key):
     return bool(cn_fallback and cn_proxy and cn_routed.get(key, 0) > time.monotonic())
+
+
+def cn_proxy_view(cfg):
+    raw_url = (cfg.get('cn_proxy') or '').strip()
+    if any(k in cfg for k in ('cn_host', 'cn_port', 'cn_scheme')):
+        scheme = (cfg.get('cn_scheme') or 'socks5').strip().lower()
+        if scheme not in ('socks5', 'http', 'https'):
+            scheme = 'socks5'
+        host = (cfg.get('cn_host') or '').strip()
+        port = (cfg.get('cn_port') or '').strip()
+        user = (cfg.get('cn_user') or '').strip()
+        has_pass = bool(cfg.get('cn_pass'))
+    elif raw_url:
+        parsed = urlsplit(raw_url)
+        scheme = parsed.scheme.lower() if parsed.scheme.lower() in ('socks5', 'http', 'https') else 'socks5'
+        host = parsed.hostname or ''
+        port = str(parsed.port or '')
+        user = unquote(parsed.username or '')
+        has_pass = bool(parsed.password)
+    else:
+        scheme, host, port, user, has_pass = 'socks5', '', '', '', False
+    enabled = bool(raw_url) and cfg.get('cn_fallback', '1') == '1'
+    return dict(enabled=enabled, scheme=scheme, host=host, port=port, user=user, has_pass=has_pass)
+
+
+def build_cn_proxy(f, old_cfg):
+    enabled = 'cn_fallback' in f
+    scheme = (f.get('cn_scheme') or 'socks5').strip().lower()
+    if scheme not in ('socks5', 'http', 'https'):
+        raise HTTPException(400, '代理协议仅支持 SOCKS5、HTTP 或 HTTPS')
+    host = (f.get('cn_host') or '').strip()
+    port_raw = (f.get('cn_port') or '').strip()
+    user = (f.get('cn_user') or '').strip()
+    pwd_input = f.get('cn_pass') or ''
+    if not enabled and not host and not port_raw:
+        return dict(cn_fallback='0', cn_scheme=scheme, cn_host='', cn_port='', cn_user='', cn_pass='', cn_proxy='')
+    valid_host = False
+    if host and len(host) <= 253 and not any(c.isspace() or c in '@/:?#' for c in host):
+        try:
+            ipaddress.IPv4Address(host)
+            valid_host = True
+        except ValueError:
+            valid_host = bool(re.fullmatch(r'[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*', host))
+    if not valid_host or not port_raw.isdigit() or not (1 <= int(port_raw) <= 65535):
+        raise HTTPException(400, '请填写有效的代理 IP/主机名和端口（1–65535）')
+    if len(user) > 128 or any(c.isspace() for c in user):
+        raise HTTPException(400, '代理账号格式无效')
+    if len(pwd_input) > 256 or any(c in pwd_input for c in ('\r', '\n')):
+        raise HTTPException(400, '代理密码格式无效')
+    old = cn_proxy_view(old_cfg)
+    old_pass = old_cfg.get('cn_pass') or ''
+    if not old_pass and old_cfg.get('cn_proxy'):
+        old_pass = unquote(urlsplit(old_cfg['cn_proxy']).password or '')
+    port_str = str(int(port_raw))
+    same_endpoint = (scheme == old['scheme'] and host == old['host'] and port_str == str(old['port']) and user == old['user'])
+    if not user:
+        if pwd_input:
+            raise HTTPException(400, '填写密码时请先填写账号')
+        final_pass = ''
+        url = f'{scheme}://{host}:{port_str}'
+    else:
+        if pwd_input:
+            final_pass = pwd_input
+        elif same_endpoint:
+            final_pass = old_pass
+        else:
+            final_pass = ''
+        user_enc = quote(user, safe='')
+        if final_pass:
+            pass_enc = quote(final_pass, safe='')
+            url = f'{scheme}://{user_enc}:{pass_enc}@{host}:{port_str}'
+        else:
+            url = f'{scheme}://{user_enc}@{host}:{port_str}'
+    return dict(
+        cn_fallback='1' if enabled else '0',
+        cn_scheme=scheme,
+        cn_host=host,
+        cn_port=port_str,
+        cn_user=user,
+        cn_pass=final_pass,
+        cn_proxy=url,
+    )
 
 
 def mark_cn_routed(key):

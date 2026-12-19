@@ -178,6 +178,13 @@ body:not(.admin){padding-bottom:calc(62px + env(safe-area-inset-bottom))}
 
 #searchTools details{width:100%;padding:10px 0;border-bottom:1px solid var(--line)}
 #searchTools summary{cursor:pointer;font-weight:600}
+.proxyForm{align-items:start}
+.proxyCheck{flex-basis:100%;font-weight:600;margin-top:4px}
+.proxyHint{width:100%;margin:-4px 0 6px;color:var(--mut);font-size:13px;line-height:1.5}
+.proxyRow3{width:100%;display:grid;grid-template-columns:150px minmax(0,1fr) 150px;gap:14px;align-items:end}
+.proxyRow2{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.proxySection{width:100%;margin:14px 0 0;padding-top:16px;border-top:1px solid var(--line)}
+@media(max-width:640px){.proxyRow3,.proxyRow2{grid-template-columns:1fr}}
 #searchTools .metaFields label{display:grid;gap:6px;margin:12px 0}
 #searchTools form>label{width:100%}
 #searchTools textarea{width:100%}

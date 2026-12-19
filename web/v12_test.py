@@ -202,6 +202,60 @@ async def check():
             assert r_cn.status_code == 303 and r_cn.headers['location'] == '/admin?tab=collector'
             assert '连通正常' in w.settings()['probe_status']
 
+        # 12. Structured CN proxy UI (no domain inputs, password protection, host-change reset, custom RSS fallback)
+        col_html = (await c.get('/admin?tab=collector')).text
+        assert '启用国内代理' in col_html
+        for field in ('name="cn_scheme"', 'name="cn_host"', 'name="cn_port"', 'name="cn_user"', 'name="cn_pass"'):
+            assert field in col_html, field
+        for removed in ('name="cn_domains"', 'name="intl_domains"', 'name="intl_proxy"', 'name="proxy"'):
+            assert removed not in col_html, removed
+
+        base_p = dict(csrf=w.csrf, action='settings', interval='600', ad='', link='',
+                      cn_fallback='on', cn_scheme='socks5', cn_host='172.19.0.1', cn_port='11080',
+                      cn_user='aizixun', cn_pass='sec@pass#1')
+        assert (await c.post('/admin', data=base_p)).status_code == 303
+        assert w.ops.cn_proxy == 'socks5://aizixun:sec%40pass%231@172.19.0.1:11080' and w.ops.cn_fallback is True
+        col_html2 = (await c.get('/admin?tab=collector')).text
+        assert 'sec@pass#1' not in col_html2 and 'sec%40pass%231' not in col_html2 and '留空保留原密码' in col_html2
+
+        # Blank password with same endpoint keeps original password
+        assert (await c.post('/admin', data=dict(base_p, cn_pass=''))).status_code == 303
+        assert w.ops.cn_proxy == 'socks5://aizixun:sec%40pass%231@172.19.0.1:11080'
+
+        # Changing host with blank password clears stored password
+        assert (await c.post('/admin', data=dict(base_p, cn_host='172.19.0.2', cn_pass=''))).status_code == 303
+        assert w.ops.cn_proxy == 'socks5://aizixun@172.19.0.2:11080' and not w.settings().get('cn_pass')
+
+        # Clearing user with blank password removes auth
+        assert (await c.post('/admin', data=dict(base_p, cn_host='172.19.0.2', cn_user='', cn_pass=''))).status_code == 303
+        assert w.ops.cn_proxy == 'socks5://172.19.0.2:11080'
+
+        # Validation: bad port and password without user
+        assert (await c.post('/admin', data=dict(base_p, cn_port='70000'))).status_code == 400
+        assert (await c.post('/admin', data=dict(base_p, cn_user='', cn_pass='onlypass'))).status_code == 400
+
+        # Custom RSS source falls back to CN proxy on direct connect failure
+        rss_id = 'rss-00000000cafe'
+        with w.db:
+            w.db.execute("insert or replace into sources(id,name,section,cat,pos,enabled,url) values(?,?,'boards','测试',9,1,?)",
+                         (rss_id, '测试RSS代理兜底', 'https://rss.example.cn/feed.xml'))
+        seen_rss_proxies = []
+        async def fake_rss_input(url, proxy=''):
+            seen_rss_proxies.append(proxy)
+            if not proxy:
+                raise httpx.ConnectError('foreign timeout')
+            return [dict(title='RSS代理兜底成功', url='https://rss.example.cn/1', desc='')]
+        with patch.object(w, 'rss_input', side_effect=fake_rss_input):
+            await w.collect(w.find(rss_id))
+        assert seen_rss_proxies == ['', 'socks5://172.19.0.2:11080']
+        assert w.ops.should_use_cn(rss_id)
+
+        # Disable and clear proxy
+        clear_p = dict(csrf=w.csrf, action='settings', interval='600', ad='', link='',
+                       cn_scheme='socks5', cn_host='', cn_port='', cn_user='', cn_pass='')
+        assert (await c.post('/admin', data=clear_p)).status_code == 303
+        assert not w.ops.cn_fallback and not w.ops.cn_proxy
+
     print('PASS v0.12.0 digest, agg-RSS/API, MCP, cloud-sync, private-RSS, trend, dedup, json-source and admin-tabs')
 
 

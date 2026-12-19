@@ -141,8 +141,18 @@ async def resolve_public(url):
     addr=next((ip for ver,ip in addrs if ver==4),addrs[0][1])
     return host,addr
 
-async def public_bytes(url):
+async def public_bytes(url,proxy=''):
     host,addr=await resolve_public(url)
+    if proxy:
+        async with httpx.AsyncClient(proxy=proxy,trust_env=False,timeout=12,follow_redirects=False) as client:
+            async with client.stream('GET',url,headers={'Accept-Encoding':'identity'}) as r:
+                r.raise_for_status()
+                data=bytearray()
+                async for part in r.aiter_raw():
+                    data.extend(part)
+                    if len(data)>2000000:
+                        raise ValueError('响应过大')
+        return bytes(data)
     async with httpx.AsyncClient(trust_env=False,timeout=8) as client:
         async with client.stream('GET',httpx.URL(url).copy_with(host=addr),headers={'Host':host,'Accept-Encoding':'identity'},extensions={'sni_hostname':host}) as r:
             r.raise_for_status()
@@ -160,8 +170,8 @@ async def public_post_json(url,payload):
         r.raise_for_status()
         return r.status_code
 
-async def rss_input(url):
-    data=await public_bytes(url)
+async def rss_input(url,proxy=''):
+    data=await (public_bytes(url,proxy=proxy) if proxy else public_bytes(url))
     try:
         text=data.decode('utf-8-sig')
     except UnicodeDecodeError:
@@ -194,9 +204,9 @@ def _pick_path(obj,path):
             return None
     return cur
 
-async def json_input(spec):
+async def json_input(spec,proxy=''):
     url,list_path,title_field,url_field=parse_json_spec(spec)
-    raw=await public_bytes(url)
+    raw=await (public_bytes(url,proxy=proxy) if proxy else public_bytes(url))
     data=json.loads(raw.decode('utf-8-sig'))
     rows=_pick_path(data,list_path) if list_path else data
     if not isinstance(rows,list):
@@ -267,34 +277,36 @@ async def collect(s):
     start=time.monotonic()
     try:
         if s['url'].startswith('json|'):
-            async with asyncio.timeout(22):
-                items=await json_input(s['url'])
+            async def _fetch_once(p=''):
+                return await (json_input(s['url'],proxy=p) if p else json_input(s['url']))
         elif s['url']:
-            async with asyncio.timeout(22):
-                items=await rss_input(s['url'])
+            async def _fetch_once(p=''):
+                return await (rss_input(s['url'],proxy=p) if p else rss_input(s['url']))
         else:
-            async def _fetch_builtin():
-                result=await fetch_service.fetch(FetchRequest(*routes[key],limit=50,cache_policy=CachePolicy.REFRESH))
+            async def _fetch_once(p=''):
+                if p:
+                    with ops.use_cn_proxy():
+                        result=await fetch_service.fetch(FetchRequest(*routes[key],limit=50,cache_policy=CachePolicy.REFRESH))
+                else:
+                    result=await fetch_service.fetch(FetchRequest(*routes[key],limit=50,cache_policy=CachePolicy.REFRESH))
                 data=result.data.model_dump(mode='json')['data']
                 if not data:
                     raise ValueError('empty')
                 return data
-            if ops.should_use_cn(key):
-                async with asyncio.timeout(22):
-                    with ops.use_cn_proxy():
-                        items=await _fetch_builtin()
-            elif ops.cn_fallback and ops.cn_proxy:
-                try:
-                    async with asyncio.timeout(12):
-                        items=await _fetch_builtin()
-                except Exception:
-                    async with asyncio.timeout(18):
-                        with ops.use_cn_proxy():
-                            items=await _fetch_builtin()
-                    ops.mark_cn_routed(key)
-            else:
-                async with asyncio.timeout(22):
-                    items=await _fetch_builtin()
+        if ops.should_use_cn(key):
+            async with asyncio.timeout(22):
+                items=await _fetch_once(ops.cn_proxy)
+        elif ops.cn_fallback and ops.cn_proxy:
+            try:
+                async with asyncio.timeout(12):
+                    items=await _fetch_once()
+            except Exception:
+                async with asyncio.timeout(18):
+                    items=await _fetch_once(ops.cn_proxy)
+                ops.mark_cn_routed(key)
+        else:
+            async with asyncio.timeout(22):
+                items=await _fetch_once()
         if not items:
             raise ValueError('empty')
         for x in items:
@@ -737,7 +749,8 @@ async def admin(request:Request):
             from insights i left join headlines h on h.uid=i.uid group by i.uid order by i.ts desc limit 20''') if tab=='content' else []
         digests=rows('select day,ts,summary from digests order by day desc limit 10') if tab=='content' else []
         cn_routed_count=sum(1 for exp in ops.cn_routed.values() if exp>time.monotonic()) if tab=='collector' else 0
-        return render(request,'站点管理','admin',tab=tab,health=health,logs=logs,keys=content.credentials(cfg_all) if tab=='content' else {},usage=ai_count() if tab=='content' else 0,insights=insights,digests=digests,cn_routed_count=cn_routed_count,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('searchTools','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab=='members' else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('overview','analytics','tasks','transfer','audit') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('runtime','quality','storage') else {'hits':ops.hits,'misses':ops.misses,'hit_rate':0.0,'cache_pages':len(public_cache),'cache_mem':len(_mem_cache),'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**{k:v for k,v in cfg_all.items() if k!='ai_api_key'}},catalog=sources(True) if tab=='sources' else [],csrf=csrf)
+        cn_cfg=ops.cn_proxy_view(cfg_all) if tab=='collector' else {}
+        return render(request,'站点管理','admin',tab=tab,health=health,logs=logs,keys=content.credentials(cfg_all) if tab=='content' else {},usage=ai_count() if tab=='content' else 0,insights=insights,digests=digests,cn_routed_count=cn_routed_count,cn_cfg=cn_cfg,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('searchTools','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab=='members' else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('overview','analytics','tasks','transfer','audit') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('runtime','quality','storage') else {'hits':ops.hits,'misses':ops.misses,'hit_rate':0.0,'cache_pages':len(public_cache),'cache_mem':len(_mem_cache),'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**{k:v for k,v in cfg_all.items() if k not in ('ai_api_key','cn_pass','cn_proxy')}},catalog=sources(True) if tab=='sources' else [],csrf=csrf)
     async with request.form() as f:
         if not hmac.compare_digest(str(f.get('csrf','')),csrf):
             raise HTTPException(403)
@@ -889,24 +902,42 @@ async def admin_action(f):
             with db:
                 db.executemany('insert or replace into settings values(?,?)',values.items())
         elif f.get('action')=='settings':
-            proxy=json.loads(f['proxy'])
-            if not isinstance(proxy,dict) or any(not k or not isinstance(v,str) or any(c.isspace() for c in v) or urlsplit(v).scheme not in ('http','https','socks5') or not urlsplit(v).hostname or urlsplit(v).port==0 for k,v in proxy.items()):
-                raise ValueError
-            if not 300<=int(f['interval'])<=86400 or (f['link'] and not safe(f['link'])):
-                raise ValueError
-            values={k:f[k] for k in ['proxy','interval','ad','link']}
-            values['cn_fallback']='1' if 'cn_fallback' in f else '0'
-            for k in ('cn_proxy','intl_proxy','cn_domains','intl_domains'):
-                if k in f:
-                    values[k]=f[k].strip()
-            try:
-                merged=ops.proxies({**settings(),**values})
-            except ValueError:
-                raise HTTPException(400,'请核对代理地址和分组域名，域名不能重复')
-            with db:
-                db.executemany('insert or replace into settings values(?,?)',values.items())
-            ops.configure(settings())
-            config.ROUTE_PROXY=merged
+            if 'cn_host' in f or 'cn_scheme' in f or 'cn_port' in f:
+                if not 300<=int(f['interval'])<=86400 or (f.get('link') and not safe(f['link'])):
+                    raise ValueError
+                cn_vals=ops.build_cn_proxy(f,settings())
+                values={
+                    'interval':f['interval'],
+                    'ad':f.get('ad',''),
+                    'link':f.get('link',''),
+                    'proxy':'{}',
+                    'cn_domains':'',
+                    'intl_proxy':'',
+                    'intl_domains':'',
+                    **cn_vals,
+                }
+                with db:
+                    db.executemany('insert or replace into settings values(?,?)',values.items())
+                ops.configure(settings())
+            else:
+                proxy=json.loads(f['proxy'])
+                if not isinstance(proxy,dict) or any(not k or not isinstance(v,str) or any(c.isspace() for c in v) or urlsplit(v).scheme not in ('http','https','socks5') or not urlsplit(v).hostname or urlsplit(v).port==0 for k,v in proxy.items()):
+                    raise ValueError
+                if not 300<=int(f['interval'])<=86400 or (f['link'] and not safe(f['link'])):
+                    raise ValueError
+                values={k:f[k] for k in ['proxy','interval','ad','link']}
+                values['cn_fallback']='1' if 'cn_fallback' in f else '0'
+                for k in ('cn_proxy','intl_proxy','cn_domains','intl_domains'):
+                    if k in f:
+                        values[k]=f[k].strip()
+                try:
+                    merged=ops.proxies({**settings(),**values})
+                except ValueError:
+                    raise HTTPException(400,'请核对代理地址和分组域名，域名不能重复')
+                with db:
+                    db.executemany('insert or replace into settings values(?,?)',values.items())
+                ops.configure(settings())
+                config.ROUTE_PROXY=merged
         else:
             key=f.get('id','')
             if f.get('action')=='refresh':
