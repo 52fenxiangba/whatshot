@@ -259,14 +259,35 @@ async def collect(s):
     locks.add(key)
     start=time.monotonic()
     try:
-        async with asyncio.timeout(22):
-            if s['url'].startswith('json|'):
+        if s['url'].startswith('json|'):
+            async with asyncio.timeout(22):
                 items=await json_input(s['url'])
-            elif s['url']:
+        elif s['url']:
+            async with asyncio.timeout(22):
                 items=await rss_input(s['url'])
-            else:
+        else:
+            async def _fetch_builtin():
                 result=await fetch_service.fetch(FetchRequest(*routes[key],limit=50,cache_policy=CachePolicy.REFRESH))
-                items=result.data.model_dump(mode='json')['data']
+                data=result.data.model_dump(mode='json')['data']
+                if not data:
+                    raise ValueError('empty')
+                return data
+            if ops.should_use_cn(key):
+                async with asyncio.timeout(22):
+                    with ops.use_cn_proxy():
+                        items=await _fetch_builtin()
+            elif ops.cn_fallback and ops.cn_proxy:
+                try:
+                    async with asyncio.timeout(12):
+                        items=await _fetch_builtin()
+                except Exception:
+                    async with asyncio.timeout(18):
+                        with ops.use_cn_proxy():
+                            items=await _fetch_builtin()
+                    ops.mark_cn_routed(key)
+            else:
+                async with asyncio.timeout(22):
+                    items=await _fetch_builtin()
         if not items:
             raise ValueError('empty')
         for x in items:
@@ -638,7 +659,8 @@ async def admin(request:Request):
         insights=rows('''select i.uid,i.ts,coalesce(max(h.title),'历史条目') title,coalesce(max(h.id),'') board_id
             from insights i left join headlines h on h.uid=i.uid group by i.uid order by i.ts desc limit 20''') if tab=='content' else []
         digests=rows('select day,ts,summary from digests order by day desc limit 10') if tab=='content' else []
-        return render(request,'站点管理','admin',tab=tab,health=health,logs=logs,keys=content.credentials() if tab=='content' else {},usage=ai_count() if tab=='content' else 0,insights=insights,digests=digests,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('searchTools','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab=='members' else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('overview','analytics','tasks','transfer','audit') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('runtime','quality','storage') else {'hits':ops.hits,'misses':ops.misses,'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**cfg_all},catalog=sources(True) if tab=='sources' else [],csrf=csrf)
+        cn_routed_count=sum(1 for exp in ops.cn_routed.values() if exp>time.monotonic()) if tab=='collector' else 0
+        return render(request,'站点管理','admin',tab=tab,health=health,logs=logs,keys=content.credentials(cfg_all) if tab=='content' else {},usage=ai_count() if tab=='content' else 0,insights=insights,digests=digests,cn_routed_count=cn_routed_count,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('searchTools','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab=='members' else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('overview','analytics','tasks','transfer','audit') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('runtime','quality','storage') else {'hits':ops.hits,'misses':ops.misses,'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**{k:v for k,v in cfg_all.items() if k!='ai_api_key'}},catalog=sources(True) if tab=='sources' else [],csrf=csrf)
     async with request.form() as f:
         if not hmac.compare_digest(str(f.get('csrf','')),csrf):
             raise HTTPException(403)
@@ -665,9 +687,9 @@ async def admin_action(f):
         if f.get('action') in ('runtime','purge','history','images'):
             return await ops.handle(f)
         if f.get('action')=='probe':
-            return await ops.probe(f.get('target',''))
-        if f.get('action')=='gen_digest':
-            await digest.generate(use_ai=bool(f.get('use_ai')))
+            return await ops.probe(f.get('target',''),f.get('back','runtime'))
+        if f.get('action') in ('gen_digest','gen_digest_ai'):
+            await digest.generate(use_ai=(f.get('action')=='gen_digest_ai' or bool(f.get('use_ai'))))
             return RedirectResponse('/admin?tab=content',303)
         if f.get('action')=='push_digest':
             await digest.push_digest()
@@ -683,7 +705,7 @@ async def admin_action(f):
             clear_caches()
             return RedirectResponse('/admin?tab=sources',303)
         if f.get('action')=='ai_now':
-            await ai_once()
+            await ai_once(manual=True)
             clear_caches()
             return RedirectResponse('/admin?tab=content',303)
         if f.get('action')=='del_insight':
@@ -726,6 +748,23 @@ async def admin_action(f):
             old=blocked
             values=dict(quota=str(limit),blocked=f['blocked'],friends=f['friends'],
                         link_categories=json.dumps(categories,ensure_ascii=False),links=json.dumps(friends,ensure_ascii=False))
+            if 'ai_base_url' in f:
+                ai_url=content.normalize_ai_url(f.get('ai_base_url',''))
+                if ai_url and (not safe(ai_url) or not ai_url.startswith('https://') or len(ai_url)>500):
+                    raise ValueError
+                values['ai_base_url']=ai_url
+            if 'ai_model' in f:
+                ai_model=f.get('ai_model','').strip()
+                if len(ai_model)>120:
+                    raise ValueError
+                values['ai_model']=ai_model
+            if f.get('clear_ai_key')=='1':
+                values['ai_api_key']=''
+            elif 'ai_api_key' in f and f.get('ai_api_key','').strip():
+                ai_key=f.get('ai_api_key','').strip()
+                if len(ai_key)>300:
+                    raise ValueError
+                values['ai_api_key']=ai_key
             try:
                 with db:
                     db.executemany('insert or replace into settings values(?,?)',values.items())
@@ -779,6 +818,7 @@ async def admin_action(f):
             if not 300<=int(f['interval'])<=86400 or (f['link'] and not safe(f['link'])):
                 raise ValueError
             values={k:f[k] for k in ['proxy','interval','ad','link']}
+            values['cn_fallback']='1' if 'cn_fallback' in f else '0'
             for k in ('cn_proxy','intl_proxy','cn_domains','intl_domains'):
                 if k in f:
                     values[k]=f[k].strip()
@@ -788,6 +828,7 @@ async def admin_action(f):
                 raise HTTPException(400,'请核对代理地址和分组域名，域名不能重复')
             with db:
                 db.executemany('insert or replace into settings values(?,?)',values.items())
+            ops.configure(settings())
             config.ROUTE_PROXY=merged
         else:
             key=f.get('id','')
@@ -899,29 +940,39 @@ def ai_count():
     row=db.execute('select total from ai_usage where day=?',(stamp(time.time(),'%Y-%m-%d'),)).fetchone()
     return row[0] if row else 0
 
-async def ai_once():
+async def ai_once(manual=False):
     cfg=settings()
-    if ai_count()>=int(cfg.get('quota',0)):
-        return
-    if not all(os.getenv(k) for k in ('AI_BASE_URL','AI_API_KEY','AI_MODEL')):
+    if not all(content.ai_config(cfg)):
         status('ai_status','等待配置 AI 服务')
         return
-    for topic in events(sources(),False):
-        uid=topic['uid']
-        if db.execute('select 1 from insights where uid=?',(uid,)).fetchone():
-            continue
-        with db:
-            db.execute('insert into ai_usage values(?,1) on conflict(day) do update set total=total+1',
-                       (stamp(time.time(),'%Y-%m-%d'),))
-        async with asyncio.timeout(50):
-            body=await content.analyze(topic)
-        if visible(topic) and visible({'text':body}):
+    if ai_count()>=int(cfg.get('quota',0)):
+        if manual:
+            status('ai_status','请先将 AI 每日请求上限设为大于 0，或今日已达上限')
+        return
+    try:
+        for topic in events(sources(),False):
+            uid=topic['uid']
+            if db.execute('select 1 from insights where uid=?',(uid,)).fetchone():
+                continue
             with db:
-                db.execute('insert or replace into insights values(?,?,?)',(uid,int(time.time()),body))
-            status('ai_status','已生成热点分析')
+                db.execute('insert into ai_usage values(?,1) on conflict(day) do update set total=total+1',
+                           (stamp(time.time(),'%Y-%m-%d'),))
+            async with asyncio.timeout(50):
+                body=await content.analyze(topic,cfg)
+            if visible(topic) and visible({'text':body}):
+                with db:
+                    db.execute('insert or replace into insights values(?,?,?)',(uid,int(time.time()),body))
+                status('ai_status','已生成热点分析')
+            else:
+                status('ai_status','内容已过滤')
+            return
+        if manual:
+            status('ai_status','当前热点均已分析或暂无可分析热点')
+    except Exception as exc:
+        if manual:
+            status('ai_status','调用失败 · '+short_error(exc))
         else:
-            status('ai_status','内容已过滤')
-        break
+            raise
 
 async def ai_loop():
     while True:

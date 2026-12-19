@@ -119,7 +119,8 @@ async def generate(day=None, use_ai=False):
         summary += f'，足金饰品报价 {prices[0]["sellPrice"]}–{prices[-1]["sellPrice"]} 元/克'
     summary += '。'
 
-    if use_ai and all(os.getenv(k) for k in ('AI_BASE_URL', 'AI_API_KEY', 'AI_MODEL')) and w.ai_count() < int(w.settings().get('quota', 0) or 0):
+    cfg = w.settings()
+    if use_ai and all(w.content.ai_config(cfg)) and w.ai_count() < int(cfg.get('quota', 0) or 0):
         try:
             topic = {
                 'title': f'{day} 全网热点日报总览',
@@ -132,7 +133,7 @@ async def generate(day=None, use_ai=False):
                     (w.stamp(time.time(), '%Y-%m-%d'),),
                 )
             async with asyncio.timeout(30):
-                ai_text = await w.content.analyze(topic)
+                ai_text = await w.content.analyze(topic, cfg)
             if ai_text and w.visible({'text': ai_text}):
                 summary = ai_text[:300]
         except Exception:

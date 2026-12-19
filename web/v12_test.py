@@ -153,6 +153,55 @@ async def check():
             assert (await c.post('/admin', data=dict(csrf=w.csrf, action='push_digest'))).status_code == 303
             assert dp.await_count == 1
 
+        # 10. Admin UI AI config + secret protection + probe + gen_digest_ai + clear
+        ai_form = dict(csrf=w.csrf, action='content', quota=5, blocked='', friends='',
+                       ai_base_url='https://api.example.com/v1/chat/completions',
+                       ai_model='demo-m', ai_api_key='ui-secret-999')
+        assert (await c.post('/admin', data=ai_form)).status_code == 303
+        assert w.settings()['ai_base_url'] == 'https://api.example.com/v1'
+        content_html = (await c.get('/admin?tab=content')).text
+        assert 'ui-secret-999' not in content_html and 'AI_API_KEY · 已配置' in content_html
+        # Blank ai_api_key keeps existing secret
+        assert (await c.post('/admin', data=dict(ai_form, ai_api_key=''))).status_code == 303
+        assert w.content.ai_config(w.settings()) == ('https://api.example.com/v1', 'ui-secret-999', 'demo-m')
+        with patch.object(w.ops.httpx.AsyncClient, 'get', new=AsyncMock(return_value=httpx.Response(200, request=httpx.Request('GET', 'https://api.example.com/v1/models')))):
+            r_pa = await c.post('/admin', data=dict(csrf=w.csrf, action='probe', target='ai', back='content'))
+            assert r_pa.status_code == 303 and r_pa.headers['location'] == '/admin?tab=content'
+        with patch.object(w.content, 'analyze', new=AsyncMock(return_value='后台UI配置AI摘要')) as an:
+            assert (await c.post('/admin', data=dict(csrf=w.csrf, action='gen_digest_ai'))).status_code == 303
+            assert an.await_count == 1
+        assert (await c.post('/admin', data=dict(ai_form, ai_api_key='', clear_ai_key='1'))).status_code == 303
+        assert not w.settings().get('ai_api_key')
+
+        # 11. Foreign IP direct-fail auto-fallback to CN proxy (with empty cn_domains) + probe
+        proxy_form = dict(csrf=w.csrf, action='settings', interval='600', proxy='{}', ad='', link='',
+                          cn_proxy='http://cn-fallback.test:8080', cn_domains='', cn_fallback='on')
+        assert (await c.post('/admin', data=proxy_form)).status_code == 303
+        assert w.ops.cn_fallback and w.ops.cn_proxy == 'http://cn-fallback.test:8080'
+
+        from whats_hot_api.utils import http_client as core_http
+        seen_proxies = []
+        class DummyData2:
+            def model_dump(self, mode='json'):
+                return {'data': [dict(title='国内代理兜底采集成功', desc='', url='')]}
+        class DummyRes2:
+            data = DummyData2()
+        async def fake_fetch(req):
+            p = core_http._get_proxy_for_url('https://example.cn/api')
+            seen_proxies.append(p)
+            if p is None:
+                raise httpx.ConnectError('foreign timeout')
+            return DummyRes2()
+        with patch.object(w.fetch_service, 'fetch', side_effect=fake_fetch):
+            await w.collect(w.find('zhihu'))
+        assert seen_proxies == [None, 'http://cn-fallback.test:8080']
+        assert w.ops.should_use_cn('zhihu')
+
+        with patch.object(w.ops.httpx.AsyncClient, 'head', new=AsyncMock(return_value=httpx.Response(200, request=httpx.Request('HEAD', 'https://www.baidu.com')))):
+            r_cn = await c.post('/admin', data=dict(csrf=w.csrf, action='probe', target='cn_proxy', back='collector'))
+            assert r_cn.status_code == 303 and r_cn.headers['location'] == '/admin?tab=collector'
+            assert '连通正常' in w.settings()['probe_status']
+
     print('PASS v0.12.0 digest, agg-RSS/API, MCP, cloud-sync, private-RSS, trend, dedup, json-source and admin-tabs')
 
 

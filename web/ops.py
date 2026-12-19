@@ -1,5 +1,7 @@
 """Single-process collection controls and maintenance tools."""
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 import re
@@ -15,10 +17,38 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.exception_handlers import http_exception_handler
+from whats_hot_api.utils import http_client as core_http
 from web.backup import backup
 
 hits = misses = 0
 cleaning = asyncio.Lock()
+cn_proxy = ''
+cn_fallback = False
+cn_routed = {}
+_fallback_proxy: ContextVar[str | None] = ContextVar('cn_fallback_proxy', default=None)
+
+
+@contextmanager
+def use_cn_proxy():
+    token = _fallback_proxy.set(cn_proxy) if cn_proxy else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _fallback_proxy.reset(token)
+
+
+def should_use_cn(key):
+    return bool(cn_fallback and cn_proxy and cn_routed.get(key, 0) > time.monotonic())
+
+
+def mark_cn_routed(key):
+    now_mono = time.monotonic()
+    if len(cn_routed) > 5000:
+        for k, exp in list(cn_routed.items()):
+            if exp <= now_mono:
+                cn_routed.pop(k, None)
+    cn_routed[key] = now_mono + 21600
 
 
 def proxies(cfg):
@@ -30,7 +60,7 @@ def proxies(cfg):
         if not url and not domains:
             continue
         parsed = urlsplit(url)
-        if (not domains or parsed.scheme not in ('http','https','socks5')
+        if ((not domains and key != 'cn') or parsed.scheme not in ('http','https','socks5')
                 or not parsed.hostname or parsed.port == 0 or any(c.isspace() for c in url)):
             raise ValueError
         for domain in domains:
@@ -46,11 +76,17 @@ def proxies(cfg):
 
 
 def configure(cfg):
-    global concurrency, ttl, maintenance, missing
+    global concurrency, ttl, maintenance, missing, cn_proxy, cn_fallback
     concurrency = int(cfg.get('concurrency', 4))
     ttl = int(cfg.get('ttl', 12))
     maintenance = cfg.get('maintenance') == '1'
     missing = cfg.get('missing') or '这个页面不存在或已过期'
+    new_cn = cfg.get('cn_proxy', '').strip()
+    new_fb = bool(new_cn) and cfg.get('cn_fallback', '1') == '1'
+    if new_cn != cn_proxy or not new_fb:
+        cn_routed.clear()
+    cn_proxy = new_cn
+    cn_fallback = new_fb
     w.config.ROUTE_PROXY = proxies({'proxy': original, **cfg})
 
 
@@ -67,6 +103,12 @@ def install(module):
     global w, original
     w = module
     original = w.config.ROUTE_PROXY or '{}'
+    if not getattr(core_http, '_wh_fallback_wrapped', False):
+        _orig_get_proxy = core_http._get_proxy_for_url
+        def _resolve_proxy(url: str):
+            return _orig_get_proxy(url) or _fallback_proxy.get()
+        core_http._get_proxy_for_url = _resolve_proxy
+        core_http._wh_fallback_wrapped = True
     w.db.execute('create table if not exists pauses(id text primary key,until_ts int)')
     configure(w.settings())
 
@@ -164,18 +206,20 @@ def _smtp_ping():
         smtp.login(os.environ['SMTP_USER'],os.environ['SMTP_PASSWORD'])
         smtp.noop()
 
-async def probe(target):
+async def probe(target,back='runtime'):
     if target=='ai':
-        api=os.getenv('AI_BASE_URL','').rstrip('/')
-        key=os.getenv('AI_API_KEY','')
-        if not (api.startswith('https://') and urlsplit(api).hostname and key and os.getenv('AI_MODEL')):
+        api,key,model=w.content.ai_config(w.settings())
+        if not (api.startswith('https://') and urlsplit(api).hostname and key and model):
             w.status('probe_status','AI 配置不完整')
         else:
             try:
                 async with httpx.AsyncClient(timeout=8,trust_env=False) as client:
                     r=await client.get(api+'/models',headers={'Authorization':'Bearer '+key})
-                    r.raise_for_status()
-                w.status('probe_status',f'AI 连通正常 (HTTP {r.status_code})')
+                    if r.status_code in (404,405):
+                        w.status('probe_status','接口地址可达（未开放 /models），请点「立即分析一条热点」实测')
+                    else:
+                        r.raise_for_status()
+                        w.status('probe_status',f'AI 连通正常 (HTTP {r.status_code})')
             except Exception as exc:
                 w.status('probe_status','AI 检测失败 · '+w.short_error(exc))
     elif target=='smtp':
@@ -197,6 +241,17 @@ async def probe(target):
                 w.status('probe_status',f'Webhook 连通正常 (HTTP {code})')
             except Exception as exc:
                 w.status('probe_status','Webhook 检测失败 · '+w.short_error(exc))
+    elif target=='cn_proxy':
+        if not cn_proxy:
+            w.status('probe_status','未配置国内代理地址')
+        else:
+            try:
+                async with httpx.AsyncClient(proxy=cn_proxy,timeout=8,trust_env=False) as client:
+                    r=await client.head('https://www.baidu.com')
+                w.status('probe_status',f'国内代理连通正常 (HTTP {r.status_code})')
+            except Exception as exc:
+                w.status('probe_status','国内代理检测失败 · '+w.short_error(exc))
     else:
         raise HTTPException(400,'未知检测目标')
-    return RedirectResponse('/admin?tab=runtime',303)
+    dest=back if back in ('content','collector','runtime') else 'runtime'
+    return RedirectResponse('/admin?tab='+dest,303)
