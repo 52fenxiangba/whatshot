@@ -45,7 +45,7 @@ def extra_paths():
     return (['/digest'] if days else []) + ['/digest/' + d + '.html' for d in days]
 
 
-def gold_snapshot(catalog, days=7):
+def _build_gold_snapshot(catalog, days=7, with_history=True):
     daily = {}
     brand_map = {}
     prices = []
@@ -56,17 +56,18 @@ def gold_snapshot(catalog, days=7):
         if not target:
             continue
         prices.append(dict(target, brand=b['name'], key=b['id'], ts=b['ts']))
-        b_days = brand_map.setdefault(b['name'], {})
-        for r in w.db.execute(
-            "select max(ts),items from history where id=? and ts>? group by date(ts,'unixepoch','localtime')",
-            (b['id'], cutoff),
-        ):
-            for x in w.allowed(w.unpack(r[1])):
-                if x['uid'] == target['uid'] and x.get('sellPrice'):
-                    day_str = w.stamp(r[0], '%Y-%m-%d')
-                    daily.setdefault(day_str, []).append(x['sellPrice'])
-                    b_days[day_str] = max(b_days.get(day_str, 0), x['sellPrice'])
-                    break
+        if with_history:
+            b_days = brand_map.setdefault(b['name'], {})
+            for r in w.db.execute(
+                "select max(ts),items from history where id=? and ts>? group by date(ts,'unixepoch','localtime')",
+                (b['id'], cutoff),
+            ):
+                for x in w.allowed(w.unpack(r[1])):
+                    if x['uid'] == target['uid'] and x.get('sellPrice'):
+                        day_str = w.stamp(r[0], '%Y-%m-%d')
+                        daily.setdefault(day_str, []).append(x['sellPrice'])
+                        b_days[day_str] = max(b_days.get(day_str, 0), x['sellPrice'])
+                        break
     prices.sort(key=lambda x: x['sellPrice'])
     trend = [(day, round(sum(vals) / len(vals), 2)) for day, vals in sorted(daily.items())]
     brand_trends = [
@@ -75,6 +76,13 @@ def gold_snapshot(catalog, days=7):
         if pts
     ][:6]
     return prices, trend, brand_trends
+
+
+def gold_snapshot(catalog, days=7, with_history=True):
+    if w.snapshot is not w._snapshot:
+        return _build_gold_snapshot(catalog, days, with_history)
+    d_norm = 30 if days == 30 else 7
+    return w.cached(('gold_snapshot', d_norm, bool(with_history)), lambda: _build_gold_snapshot(catalog, d_norm, with_history), extra=len(catalog))
 
 
 async def generate(day=None, use_ai=False):
@@ -212,21 +220,26 @@ async def push_digest():
 
 
 async def digest_page(request: Request, day: str = ''):
-    rec = load(day)
-    if day and not rec:
-        raise HTTPException(404)
-    if not rec and not day:
-        rec = await generate(use_ai=False)
-    md = to_markdown(rec) if rec else ''
-    return w.render(
-        request,
-        f"{rec['day']} 每日热点简报" if rec else '每日热点简报',
-        'digest',
-        digest=rec,
-        digest_md=md,
-        digest_days=list_days(),
-        cfg=w.settings(),
-    )
+    if not day and not load(''):
+        await generate(use_ai=False)
+    async def _build():
+        rec = load(day)
+        if day and not rec:
+            raise HTTPException(404)
+        md = to_markdown(rec) if rec else ''
+        return w.render(
+            request,
+            f"{rec['day']} 每日热点简报" if rec else '每日热点简报',
+            'digest',
+            digest=rec,
+            digest_md=md,
+            digest_days=list_days(),
+            cfg=w.settings(),
+        )
+    ver_row = w.db.execute('select coalesce(max(ts),0),count(*) from digests').fetchone()
+    ver = (ver_row[0], ver_row[1], w.blocked)
+    ckey = f'/digest/{day}' if day else '/digest'
+    return await w.cached_html(request, ckey, _build, ttl_override=300, version=ver)
 
 
 async def digest_md(day: str):

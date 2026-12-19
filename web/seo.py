@@ -123,7 +123,7 @@ def _build_terms():
 def terms():
     return w.cached('seo_terms',_build_terms)
 
-def days():
+def _build_days():
     # Probe each day using the timestamp index instead of grouping all retained snapshots.
     today=datetime.now().replace(hour=0,minute=0,second=0,microsecond=0)
     result=[]
@@ -135,35 +135,45 @@ def days():
             result.append(start.date().isoformat())
     return result
 
+def days():
+    return w.cached('seo_days',_build_days)
+
 def extra_paths():
     return ['/archive']+['/archive/'+d+'.html' for d in days()]
 
 async def archive(request:Request,day:str='',page:int=1):
-    dates=days()
-    cards=[]
-    pages=1
-    if day:
-        if day not in dates:
-            raise HTTPException(404)
-        start=datetime.fromisoformat(day)
-        boards=w.rows("""select s.*,(select max(h.ts) from history h where h.id=s.id and h.ts>=? and h.ts<?) latest
-               from sources s where s.enabled=1 and s.section='boards' and latest is not null order by s.pos,s.id""",
-               int(start.timestamp()),int((start+timedelta(days=1)).timestamp()))
-        pages=max(1,(len(boards)+7)//8)
-        if not 1<=page<=pages:
-            raise HTTPException(404)
-        cards=[w.snapshot(s,s['latest']) for s in boards[(page-1)*8:page*8]]
-    return w.render(request,(day+' ' if day else '')+'每日热榜归档','archive',dates=dates,
-                    day=day,cards=cards,page=page,pages=pages,cfg=w.settings())
+    def _build():
+        dates=days()
+        cards=[]
+        pages=1
+        if day:
+            if day not in dates:
+                raise HTTPException(404)
+            start=datetime.fromisoformat(day)
+            boards=w.rows("""select s.*,(select max(h.ts) from history h where h.id=s.id and h.ts>=? and h.ts<?) latest
+                   from sources s where s.enabled=1 and s.section='boards' and latest is not null order by s.pos,s.id""",
+                   int(start.timestamp()),int((start+timedelta(days=1)).timestamp()))
+            pages=max(1,(len(boards)+7)//8)
+            if not 1<=page<=pages:
+                raise HTTPException(404)
+            cards=[w.snapshot(s,s['latest']) for s in boards[(page-1)*8:page*8]]
+        return w.render(request,(day+' ' if day else '')+'每日热榜归档','archive',dates=dates,
+                        day=day,cards=cards,page=page,pages=pages,cfg=w.settings())
+    ckey=f'/archive/{day}?p={page}' if day else '/archive'
+    ttl_ovr=300 if day and day!=datetime.now().date().isoformat() else 0
+    return await w.cached_html(request,ckey,_build,ttl_override=ttl_ovr,version=w.data_fingerprint())
 
 async def topic(request:Request,word:str=''):
-    cloud=terms()
-    if word and word not in cloud:
-        raise HTTPException(404)
-    matches=w.rows("""select h.*,s.name from headlines h join sources s using(id)
-        where enabled=1 and instr(folded,?)>0 order by ts desc,rank limit 80""",w.normalize(word)) if word else []
-    return w.render(request,(word+' 相关热点与榜单' if word else '热门话题'),'topics',
-                    word=word,topics=cloud,groups=w.search_tools.collections() if not word else {},matches=matches,cfg=w.settings())
+    def _build():
+        cloud=terms()
+        if word and word not in cloud:
+            raise HTTPException(404)
+        matches=w.rows("""select h.*,s.name from headlines h join sources s using(id)
+            where enabled=1 and instr(folded,?)>0 order by ts desc,rank limit 80""",w.normalize(word)) if word else []
+        return w.render(request,(word+' 相关热点与榜单' if word else '热门话题'),'topics',
+                        word=word,topics=cloud,groups=w.search_tools.collections() if not word else {},matches=matches,cfg=w.settings())
+    ckey=f'/topic/{word}' if word else '/topics'
+    return await w.cached_html(request,ckey,_build,version=w.data_fingerprint())
 
 def _grams(t):
     return {t[i:i+2] for i in range(len(t)-1) if t[i:i+2].isalnum()}
@@ -353,20 +363,22 @@ async def keyword_trend(request:Request,word:str=''):
     if not 1<=len(word)<=32:
         raise HTTPException(404)
     needle=w.normalize(word)
-    cutoff=int(time.time())-30*86400
-    if w.database==':memory:':
-        points,matches=_scan_keyword_trend(w.db,needle,cutoff)
-    else:
-        import sqlite3
-        def _disk():
-            conn=sqlite3.connect(Path(w.database).resolve().as_uri()+'?mode=ro',uri=True,timeout=10)
-            try:
-                return _scan_keyword_trend(conn,needle,cutoff)
-            finally:
-                conn.close()
-        async with w.trend_slots:
-            points,matches=await asyncio.to_thread(_disk)
-    return w.render(request,f'{word} · 30 天全站热度趋势','trend',word=word,points=points,matches=matches,cfg=w.settings())
+    async def _build():
+        cutoff=int(time.time())-30*86400
+        if w.database==':memory:':
+            points,matches=_scan_keyword_trend(w.db,needle,cutoff)
+        else:
+            import sqlite3
+            def _disk():
+                conn=sqlite3.connect(Path(w.database).resolve().as_uri()+'?mode=ro',uri=True,timeout=10)
+                try:
+                    return _scan_keyword_trend(conn,needle,cutoff)
+                finally:
+                    conn.close()
+            async with w.trend_slots:
+                points,matches=await asyncio.to_thread(_disk)
+        return w.render(request,f'{word} · 30 天全站热度趋势','trend',word=word,points=points,matches=matches,cfg=w.settings())
+    return await w.cached_html(request,f'/trend/{needle}',_build,ttl_override=300,version=w.data_fingerprint())
 
 def install(module):
     global w

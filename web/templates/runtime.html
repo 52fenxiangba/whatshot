@@ -1,10 +1,10 @@
 {% macro controls(action) %}<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{action}}">{% endmacro %}
 {% if tab=='runtime' %}
 <article id="runtime"><h3>运行设置</h3>
-<p>公开页缓存 · 本次启动以来命中 {{runtime.hits}} 次，重新渲染 {{runtime.misses}} 次</p>
+<p>全站公开页缓存 · 本次启动命中 {{runtime.hits}} 次，回源渲染 {{runtime.misses}} 次（命中率 {{runtime.hit_rate}}%）· 已缓存页面 {{runtime.cache_pages}} 个 · 内存聚合缓存 {{runtime.cache_mem}} 组</p>
 <form method="post">{{controls('runtime')}}
 <label>采集并发数<input required type="number" min="1" max="12" name="concurrency" value="{{cfg.concurrency or 4}}"></label>
-<label>首页等公开页缓存秒数（0 关闭）<input required type="number" name="ttl" min="0" max="300" value="{{cfg.ttl or 12}}"></label>
+<label>全站公开页缓存秒数（0 关闭，推荐 60–300，最大 1800）<input required type="number" name="ttl" min="0" max="1800" value="{{cfg.ttl if cfg.ttl is defined and cfg.ttl != '' else 60}}"></label>
 <label>404 页面提示<input name="missing" maxlength="100" placeholder="这个页面不存在或已过期" value="{{cfg.missing}}"></label>
 <label><span><input type="checkbox" name="maintenance" {{'checked' if cfg.maintenance=='1'}}> 维护模式 · 前台和订阅返回 503，后台和采集继续运行</span></label>
 <button class="primary">保存运行设置</button></form>

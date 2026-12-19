@@ -78,7 +78,7 @@ def proxies(cfg):
 def configure(cfg):
     global concurrency, ttl, maintenance, missing, cn_proxy, cn_fallback
     concurrency = int(cfg.get('concurrency', 4))
-    ttl = int(cfg.get('ttl', 12))
+    ttl = int(cfg.get('ttl', 60))
     maintenance = cfg.get('maintenance') == '1'
     missing = cfg.get('missing') or '这个页面不存在或已过期'
     new_cn = cfg.get('cn_proxy', '').strip()
@@ -157,7 +157,9 @@ def dashboard():
     sizes = [file.stat().st_size for file in images()]
     def scalar(sql, *args):
         return w.db.execute(sql,args).fetchone()[0]
-    return dict(hits=hits, misses=misses, cutoff=cutoff,
+    total = hits + misses
+    return dict(hits=hits, misses=misses, hit_rate=round(100.0 * hits / total, 1) if total else 0.0,
+        cache_pages=len(w.public_cache), cache_mem=len(w._mem_cache), cutoff=cutoff,
         old=scalar('select count(*) from history where '+old, cutoff),
         reusable=round(scalar('pragma freelist_count')*scalar('pragma page_size')/1048576,2),
         files=len(sizes), mb=round(sum(sizes)/1048576,2),
@@ -173,8 +175,8 @@ async def handle(f):
     action = f['action']
     if action == 'runtime':
         values = {k:f[k].strip() for k in ('concurrency','ttl','missing')}
-        if not (1<=int(values['concurrency'])<=12 and 0<=int(values['ttl'])<=300 and len(values['missing'])<=100):
-            raise HTTPException(400,'并发为 1–12，缓存为 0–300 秒，404 文案最多 100 字')
+        if not (1<=int(values['concurrency'])<=12 and 0<=int(values['ttl'])<=1800 and len(values['missing'])<=100):
+            raise HTTPException(400,'并发为 1–12，缓存为 0–1800 秒，404 文案最多 100 字')
         values['maintenance'] = '1' if 'maintenance' in f else '0'
         with w.db:
             w.db.executemany('insert or replace into settings values(?,?)',values.items())

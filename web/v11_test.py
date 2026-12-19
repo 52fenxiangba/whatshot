@@ -46,7 +46,7 @@ async def check():
     assert any('小米SU7' in e['title'] and len(e['platforms']) == 2 for e in cross)
     assert not any('小米SU8' in e['title'] and len(e['platforms']) >= 2 for e in cross)
 
-    # 3. cached() hits and invalidates automatically on DB update
+    # 3. cached() hits, resists attempt thrashing, and invalidates on enabled/clear_caches
     calls = 0
     def sample_builder():
         nonlocal calls
@@ -57,8 +57,16 @@ async def check():
     assert calls == 1
     with w.db:
         w.db.execute("update sources set attempt=? where id='weibo'", (now + 1,))
+    assert w.cached('test_key', sample_builder) == {'v': 1}
+    assert calls == 1
+    with w.db:
+        w.db.execute("update sources set enabled=0 where id='sspai'")
     assert w.cached('test_key', sample_builder) == {'v': 2}
-    assert calls == 2
+    with w.db:
+        w.db.execute("update sources set enabled=1 where id='sspai'")
+    w.clear_caches()
+    assert w.cached('test_key', sample_builder) == {'v': 3}
+    assert calls == 3
 
     # Warm seo.terms, seo.related, search_tools.collections caches
     assert isinstance(w.seo.terms(), dict)

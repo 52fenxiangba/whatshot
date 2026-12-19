@@ -56,7 +56,7 @@ def save(f):
     values.update(features=f.get('features',''),feature_data=json.dumps(features,ensure_ascii=False))
     with w.db:
         w.db.executemany('insert or replace into settings values(?,?)',values.items())
-    w.public_cache.clear()
+    w.clear_caches()
     return RedirectResponse('/admin?tab=searchTools',303)
 
 
@@ -105,20 +105,22 @@ def collections():
     return w.cached('collections',_build_collections,extra=w.settings().get('feature_data',''))
 
 
-def show(request,path):
-    groups=collections()
-    if path not in groups:
-        raise HTTPException(404)
-    title,hits=groups[path]
-    return w.render(request,title,'topics',collection=True,groups=groups,matches=hits,cfg=w.settings())
+async def show(request,path):
+    def _build():
+        groups=collections()
+        if path not in groups:
+            raise HTTPException(404)
+        title,hits=groups[path]
+        return w.render(request,title,'topics',collection=True,groups=groups,matches=hits,cfg=w.settings())
+    return await w.cached_html(request,path,_build,version=(w.data_fingerprint(),w.settings().get('feature_data','')))
 
 
 async def feature(request:Request,slug:str):
-    return show(request,'/feature/'+slug+'.html')
+    return await show(request,'/feature/'+slug+'.html')
 
 
 async def focus(request:Request,word:str):
-    return show(request,'/focus/'+word+'.html')
+    return await show(request,'/focus/'+word+'.html')
 
 
 async def topics_map():

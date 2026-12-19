@@ -382,16 +382,21 @@ def install(module):
     @w.app.middleware('http')
     async def traffic(request,call_next):
         response=await call_next(request)
-        if request.method=='GET':
+        path=request.url.path
+        if request.method=='GET' and not path.startswith('/static/'):
             is_html=response.status_code==200 and response.headers.get('content-type','').startswith('text/html')
-            page=request.url.path.strip('/').split('/')[0] or 'home'
+            page=path.strip('/').split('/')[0] or 'home'
             track_html=is_html and page not in ('admin','account')
-            with w.db:
-                w.search_tools.track(request,response.status_code)
-                if track_html:
-                    w.seo.track(request)
-                    w.center.track(request,page)
-                    w.db.execute('insert into views values(?,?,1) on conflict(day,page) do update set n=n+1',
-                                 (datetime.now().date().isoformat(),page))
+            has_seen=response.status_code==200 and hasattr(request.state,'snapshot_time')
+            agent=request.headers.get('user-agent','').lower()
+            is_bot=(not path.startswith(('/account','/admin','/rss/u/')) and any(b.lower() in agent for b in w.seo.bots))
+            if track_html or has_seen or is_bot:
+                with w.db:
+                    w.search_tools.track(request,response.status_code)
+                    if track_html:
+                        w.seo.track(request)
+                        w.center.track(request,page)
+                        w.db.execute('insert into views values(?,?,1) on conflict(day,page) do update set n=n+1',
+                                     (datetime.now().date().isoformat(),page))
         return response
 
