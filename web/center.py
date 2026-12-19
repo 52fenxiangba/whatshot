@@ -63,8 +63,28 @@ def alert_channels():
     return dict(webhook=bool(os.getenv('ALERT_WEBHOOK_URL','').strip()),
                 email=bool(os.getenv('ALERT_EMAIL','').strip() and w.members.email_ready()))
 
+def alerts_summary():
+    today=date.today().isoformat()
+    row=w.db.execute('select n,ok from daily_jobs where day=?',(today,)).fetchone()
+    n,ok=(row[0],row[1]) if row else (0,0)
+    cfg=w.settings()
+    alerts=[]
+    attempted=w.db.execute('select count(*) from sources where enabled=1 and attempt>0').fetchone()[0]
+    failed=w.db.execute("select count(*) from sources where enabled=1 and error!=''").fetchone()[0]
+    if attempted and ((failed>=50 and failed*100>=attempted*15) or (attempted>=10 and failed*100>=attempted*50)):
+        alerts.append(f'大量渠道采集失败：{failed} / {attempted}（{failed*100/attempted:.1f}%），请检查网络或国内代理')
+    if n>=10 and ok*100<n*int(cfg.get('threshold',70)):
+        alerts.append(f'今日采集成功率 {ok/n:.1%}，低于设定值')
+    if cfg.get('maintenance_error'):
+        alerts.append('最近维护异常 · '+cfg['maintenance_error'])
+    paused=w.db.execute('select count(*) from pauses join sources using(id) where enabled=1').fetchone()[0]
+    if paused:
+        alerts.append(f'{paused} 个数据源自动暂停')
+    return alerts
+
+
 async def notify_alerts():
-    alerts=dashboard()['alerts']
+    alerts=alerts_summary()
     ch=alert_channels()
     if not alerts or not (ch['webhook'] or ch['email']):
         return
@@ -73,7 +93,17 @@ async def notify_alerts():
     now_ts=int(time.time())
     if cfg.get('last_alert_hash')==sig and now_ts-int(cfg.get('last_alert_ts',0))<21600:
         return
-    text='[WhatsHot 运维告警]\n站点: '+w.base+'\n'+'\n'.join('- '+a for a in alerts)
+    lines=['[WhatsHot 运维告警]','站点: '+w.base,*('- '+a for a in alerts)]
+    fd=w.ops.failures_dashboard()
+    if fd['total_failed']:
+        top_codes='，'.join(f'{c}×{cnt}' for c,cnt in fd['by_code'][:3])
+        if top_codes:
+            lines.append('主要错误码: '+top_codes)
+        sample='、'.join(f"{x['name']}({x['code']})" for x in fd['items'][:5])
+        if sample:
+            lines.append('失败示例: '+sample)
+        lines.append('诊断页面: '+w.base+'/admin?tab=failures')
+    text='\n'.join(lines)
     sent=False
     err=''
     if ch['webhook']:
@@ -108,16 +138,7 @@ def dashboard():
         n,ok=jobs.get(day,(0,0))
         series.append(dict(day=day[5:],pv=visits.get(day,0),n=n,ok=ok,
                            rate=round(ok*100/n,1) if n else None,x=30+i*90))
-    cfg=w.settings()
-    alerts=[]
-    n,ok=jobs.get(days[-1],(0,0))
-    if n>=10 and ok*100<n*int(cfg.get('threshold',70)):
-        alerts.append(f'今日采集成功率 {ok/n:.1%}，低于设定值')
-    if cfg.get('maintenance_error'):
-        alerts.append('最近维护异常 · '+cfg['maintenance_error'])
-    paused=w.db.execute('select count(*) from pauses join sources using(id) where enabled=1').fetchone()[0]
-    if paused:
-        alerts.append(f'{paused} 个数据源自动暂停')
+    alerts=alerts_summary()
     return dict(series=series,peak=max([1,*visits.values()]),alerts=alerts,
         terms=w.rows("""select label,sum(n) total from popularity where day>=? and kind='search'
             group by label having sum(n)>=3 order by total desc,label limit 10""",days[0]),
@@ -132,7 +153,8 @@ actions={'metadata':'搜索配置','dead':'导出死链','tasks':'定时任务',
          'seo':'SEO 设置','member':'用户状态','content':'内容设置','push':'搜索推送',
          'batch':'批量启停','appearance':'网站设置','refresh':'手动采集',
          'probe':'连通性检测','ai_now':'手动 AI 分析','del_insight':'删除 AI 解读',
-         'preset':'榜单预设','gen_digest':'生成简报','push_digest':'推送简报'}
+         'preset':'榜单预设','gen_digest':'生成简报','push_digest':'推送简报',
+         'retry_batch':'批量重试失败源','unpause_all':'解除全部暂停','disable_one':'停用单个源'}
 
 
 def log(action,code):

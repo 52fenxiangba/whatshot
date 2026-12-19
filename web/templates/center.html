@@ -2,7 +2,7 @@
 {% if tab in ('overview','analytics') %}
 <article id="analytics">
 <div class="adminTitle"><h3>数据中心 · 近七天</h3><button type="button" id="adminTheme">切换后台明暗</button></div>
-{% for warning in center.alerts %}<a class="alarm" href="/admin?tab=quality">{{warning}}</a>{% endfor %}
+{% for warning in center.alerts %}<a class="alarm" href="/admin?tab=failures">{{warning}}</a>{% endfor %}
 <div class="chartGrid">
 {% for key,label in [('pv','页面浏览量'),('rate','采集成功率')] %}
 <div class="trendBox"><strong>{{label}}</strong>

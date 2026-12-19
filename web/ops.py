@@ -27,6 +27,144 @@ cn_proxy = ''
 cn_fallback = False
 cn_routed = {}
 _fallback_proxy: ContextVar[str | None] = ContextVar('cn_fallback_proxy', default=None)
+_req_trace: ContextVar[list | None] = ContextVar('req_trace', default=None)
+
+
+@contextmanager
+def trace_requests():
+    items = []
+    token = _req_trace.set(items)
+    try:
+        yield items
+    finally:
+        _req_trace.reset(token)
+
+
+def sanitize_url(url):
+    if not url:
+        return ''
+    try:
+        u = urlsplit(str(url))
+        if not u.scheme or not u.hostname:
+            return ''
+        port = f':{u.port}' if u.port else ''
+        return f'{u.scheme}://{u.hostname}{port}{u.path}'[:200]
+    except ValueError:
+        return ''
+
+
+def sanitize_text(text):
+    if not text:
+        return ''
+    cleaned = re.sub(r'(https?|socks5h?)://[^@\s/]+@', r'\1://***@', str(text))
+    return cleaned.replace('\r', ' ').replace('\n', ' ').strip()[:240]
+
+
+def unwrap_error(exc):
+    cur = exc
+    seen = set()
+    best = exc
+    for _ in range(6):
+        if cur is None or id(cur) in seen:
+            break
+        seen.add(id(cur))
+        if isinstance(cur, (httpx.HTTPError, TimeoutError, asyncio.TimeoutError, ssl.SSLError, json.JSONDecodeError, OSError)):
+            best = cur
+            if not isinstance(cur, httpx.HTTPError):
+                nxt = getattr(cur, '__cause__', None) or getattr(cur, '__context__', None)
+                if nxt is None:
+                    break
+            else:
+                break
+        elif isinstance(cur, (ValueError, KeyError, TypeError, AttributeError)):
+            best = cur
+        nxt = getattr(cur, '__cause__', None) or getattr(cur, '__context__', None)
+        if nxt is None:
+            break
+        cur = nxt
+    return best
+
+
+_HTTP_REASONS = {
+    400: ('请求参数被目标站拒绝（400）', '目标接口参数可能已变更，建议稍后重试或检查源配置。'),
+    401: ('目标站要求登录或鉴权（401）', '接口需要有效 Cookie/Token 或访问密钥，普通免登录抓取已受限。'),
+    403: ('目标站拒绝访问或触发风控（403）', '常见于海外 IP 受限、WAF 拦截或 UA 限制，可尝试点击「用国内代理重试」。'),
+    404: ('目标地址不存在或已改版（404）', '上游页面或 API 路径可能已下线或迁移。'),
+    408: ('目标站等待请求超时（408）', '网络链路不稳定或目标站响应慢，可稍后重试或切换国内代理。'),
+    429: ('触发目标站频率限制（429）', '请求过于频繁，建议调大采集间隔或降低并发数。'),
+}
+
+
+def explain_code(code, error=''):
+    c = (code or '').upper()
+    if c.startswith('HTTP_'):
+        try:
+            st = int(c.split('_', 1)[1])
+        except ValueError:
+            st = 0
+        if st in _HTTP_REASONS:
+            return _HTTP_REASONS[st]
+        if 500 <= st < 600:
+            return (f'目标站服务器内部错误（HTTP {st}）', '属于上游站点临时故障，通常稍后重试即可恢复。')
+        return (f'目标站返回异常状态码（HTTP {st or error}）', '可查看上游是否改版或尝试通过国内代理访问。')
+    if c == 'PROXY_ERROR':
+        return ('国内代理连接或认证失败', '请检查 /admin?tab=collector 中的代理 IP（Docker 网关如 172.18.0.1）、端口与账号密码，并先测试代理连通性。')
+    if c == 'TIMEOUT':
+        return ('请求超时未响应', '常见于海外服务器直连国内站点受阻或目标站响应过慢，可尝试「用国内代理重试」。')
+    if c == 'SSL_ERROR':
+        return ('HTTPS 证书或 TLS 握手失败', '可能是目标站证书异常、网络劫持或代理不支持 TLS 握手。')
+    if c == 'CONNECT_ERROR':
+        return ('无法建立网络连接或连接被重置', '目标站拒绝连接、DNS 解析失败或被防火墙拦截，可尝试切换国内代理。')
+    if c == 'EMPTY_DATA':
+        return ('请求成功但未获取到任何条目', '可能命中地区限制空页、接口返回结构变化或临时无数据。')
+    if c == 'PARSE_ERROR':
+        return ('响应内容解析失败', '上游接口字段可能已改版，或返回了人机验证 / HTML 错误页。')
+    if error == 'TimeoutError':
+        return ('请求超时未响应', '常见于海外服务器直连国内站点受阻或目标站响应过慢，可尝试「用国内代理重试」。')
+    if error == 'ProxyError':
+        return ('国内代理连接或认证失败', '请检查代理 IP、端口与账号密码，并先测试代理连通性。')
+    if error.startswith('HTTP '):
+        return explain_code('HTTP_' + error.split(' ', 1)[1], error)
+    return (f'采集异常（{error or code or "未知错误"}）', '可点击「立即重试」或「用国内代理重试」复测观察。')
+
+
+def classify_error(exc):
+    raw = unwrap_error(exc)
+    target = ''
+    http_status = 0
+    cls_name = type(raw).__name__
+    msg = sanitize_text(str(raw))
+    if isinstance(raw, httpx.HTTPStatusError):
+        http_status = raw.response.status_code
+        short = f'HTTP {http_status}'
+        code = f'HTTP_{http_status}'
+        if getattr(raw, 'request', None) is not None:
+            target = sanitize_url(str(raw.request.url))
+    elif isinstance(raw, httpx.ProxyError) or 'proxy' in cls_name.lower() or 'socks' in cls_name.lower():
+        short = 'ProxyError'
+        code = 'PROXY_ERROR'
+    elif isinstance(raw, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
+        short = cls_name
+        code = 'TIMEOUT'
+    elif isinstance(raw, ssl.SSLError):
+        short = 'SSLError'
+        code = 'SSL_ERROR'
+    elif isinstance(raw, (httpx.ConnectError, httpx.RemoteProtocolError, OSError)):
+        short = cls_name
+        code = 'CONNECT_ERROR'
+    elif isinstance(raw, ValueError) and str(raw) == 'empty':
+        short = 'ValueError'
+        code = 'EMPTY_DATA'
+    elif isinstance(raw, (json.JSONDecodeError, KeyError, TypeError, AttributeError)):
+        short = cls_name
+        code = 'PARSE_ERROR'
+    else:
+        short = cls_name
+        code = re.sub(r'[^A-Z0-9_]', '_', cls_name.upper())[:24] or 'ERROR'
+    reason, advice = explain_code(code, short)
+    if code == 'ERROR' and msg:
+        reason = f'{reason} · {msg[:80]}'
+    return dict(short=short, code=code, http_status=http_status, reason=reason, advice=advice, target=target)
 
 
 @contextmanager
@@ -189,7 +327,11 @@ def install(module):
     if not getattr(core_http, '_wh_fallback_wrapped', False):
         _orig_get_proxy = core_http._get_proxy_for_url
         def _resolve_proxy(url: str):
-            return _orig_get_proxy(url) or _fallback_proxy.get()
+            resolved = _orig_get_proxy(url) or _fallback_proxy.get()
+            tr = _req_trace.get()
+            if tr is not None and len(tr) < 10:
+                tr.append((sanitize_url(url), bool(resolved)))
+            return resolved
         core_http._get_proxy_for_url = _resolve_proxy
         core_http._wh_fallback_wrapped = True
     w.db.execute('create table if not exists pauses(id text primary key,until_ts int)')
@@ -233,6 +375,106 @@ def images():
     for file in folder.glob('*'):
         if re.fullmatch('[a-f0-9]{64}', file.name) and not file.is_symlink() and file.is_file():
             yield file
+
+
+def _route_label(route, used_cn):
+    if route == 'fallback_cn':
+        return '直连失败 → 国内代理'
+    if route == 'cn_proxy' or used_cn:
+        return '国内代理直访'
+    if route == 'direct':
+        return '仅直连'
+    return '升级前记录'
+
+
+def failures_dashboard(code_filter='', route_filter='', q=''):
+    code_filter = (code_filter or '').strip().upper()
+    route_filter = (route_filter or '').strip().lower()
+    q_norm = (q or '').strip().lower()
+    attempted_total = w.db.execute('select count(*) from sources where enabled=1 and attempt>0').fetchone()[0]
+    raw_rows = w.rows("""select s.id,s.name,s.section,s.cat,s.url,s.attempt,s.error,
+        d.ts diag_ts,d.duration,d.route,d.used_cn,d.code,d.http_status,d.detail,d.target,
+        r.next_ts,r.tries,p.until_ts
+        from sources s
+        left join source_diag d on d.id=s.id
+        left join retries r on r.id=s.id
+        left join pauses p on p.id=s.id
+        where s.enabled=1 and s.error!=''
+        order by coalesce(d.ts,s.attempt) desc, s.pos, s.id""")
+    by_code = {}
+    items = []
+    paused_count = 0
+    for r in raw_rows:
+        code = (r['code'] or '').upper()
+        if not code:
+            err = r['error'] or ''
+            if err.startswith('HTTP '):
+                code = 'HTTP_' + err.split(' ', 1)[1]
+            elif err == 'TimeoutError':
+                code = 'TIMEOUT'
+            elif err == 'ProxyError':
+                code = 'PROXY_ERROR'
+            elif err == 'SSLError':
+                code = 'SSL_ERROR'
+            elif err in ('ConnectError', 'RemoteProtocolError'):
+                code = 'CONNECT_ERROR'
+            elif err == 'ValueError':
+                code = 'EMPTY_DATA'
+            else:
+                code = re.sub(r'[^A-Z0-9_]', '_', err.upper())[:24] or 'ERROR'
+        by_code[code] = by_code.get(code, 0) + 1
+        if r['until_ts']:
+            paused_count += 1
+        reason, advice = explain_code(code, r['error'])
+        route = r['route'] or ''
+        used_cn = bool(r['used_cn'])
+        kind = 'JSON' if (r['url'] or '').startswith('json|') else ('RSS' if r['url'] else '内置源')
+        item = dict(
+            id=r['id'], name=r['name'], section=r['section'], cat=r['cat'], kind=kind,
+            attempt=r['diag_ts'] or r['attempt'], duration=r['duration'] or 0,
+            route=route, used_cn=used_cn, route_label=_route_label(route, used_cn),
+            code=code, http_status=r['http_status'] or 0, error=r['error'],
+            reason=reason, advice=advice,
+            detail=r['detail'] or f"最近错误：{r['error']}（升级前采集记录，点击重试可生成完整请求与代理轨迹）",
+            target=r['target'] or '',
+            next_ts=r['next_ts'] or 0, tries=r['tries'] or 0, until_ts=r['until_ts'] or 0,
+            cn_routed_active=should_use_cn(r['id']),
+        )
+        if code_filter and item['code'] != code_filter:
+            continue
+        if route_filter == 'direct' and item['used_cn']:
+            continue
+        if route_filter == 'cn' and not item['used_cn']:
+            continue
+        if q_norm:
+            hay = ' '.join((item['name'], item['id'], item['code'], item['error'], item['reason'], item['target'], item['cat'])).lower()
+            if q_norm not in hay:
+                continue
+        items.append(item)
+    total_failed = len(raw_rows)
+    fail_ratio = round(100.0 * total_failed / attempted_total, 1) if attempted_total else 0.0
+    severe_alert = (total_failed >= 50 and fail_ratio >= 15.0) or (attempted_total >= 10 and fail_ratio >= 50.0)
+    cfg = w.settings()
+    cv = cn_proxy_view(cfg)
+    cn_label = f"{cv['scheme'].upper()} {cv['host']}:{cv['port']}" if (cv['host'] and cv['port']) else ('已配置' if cn_proxy else '未配置')
+    cn_routed_count = sum(1 for exp in cn_routed.values() if exp > time.monotonic())
+    return dict(
+        total_failed=total_failed,
+        attempted_total=attempted_total,
+        paused_count=paused_count,
+        fail_ratio=fail_ratio,
+        severe_alert=severe_alert,
+        by_code=sorted(by_code.items(), key=lambda x: (-x[1], x[0])),
+        matched_total=len(items),
+        items=items[:200],
+        code_filter=code_filter,
+        route_filter=route_filter,
+        q=q or '',
+        cn_enabled=bool(cn_fallback and cn_proxy),
+        cn_configured=bool(cn_proxy),
+        cn_label=cn_label,
+        cn_routed_count=cn_routed_count,
+    )
 
 
 def dashboard():

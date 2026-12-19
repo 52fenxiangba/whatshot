@@ -47,13 +47,19 @@ create table if not exists headlines(
 ) without rowid;
 create index if not exists headlines_uid on headlines(uid);
 create index if not exists headlines_ts on headlines(ts desc, rank);
-create table if not exists attempts(seq integer primary key,id text,ts integer,duration integer,total integer,error text);
+create table if not exists attempts(seq integer primary key,id text,ts integer,duration integer,total integer,error text,route text default '',used_cn integer default 0,code text default '');
+create table if not exists source_diag(id text primary key,ts integer,duration integer,route text,used_cn integer,code text,http_status integer,error text,detail text,target text);
 create table if not exists retries(id text primary key,next_ts integer,tries integer);
 create table if not exists preferences(id text primary key,seconds int,pinned int);
 create table if not exists insights(uid text primary key,ts int,body text);
 create table if not exists ai_usage(day text primary key,total int);
 create table if not exists settings(k text primary key,v text);
 """)
+for _col_def in ("route text default ''", "used_cn integer default 0", "code text default ''"):
+    try:
+        db.execute('alter table attempts add column ' + _col_def)
+    except sqlite3.OperationalError:
+        pass
 nav = {'':'首页','events':'热点','boards':'热榜','flash':'快讯','social':'社媒','gold':'金价'}
 social = ['wechat','telegram','substack-newsletters','personal-blogs','jike']
 priority = 'weibo zhihu baidu douyin bilibili toutiao kuaishou github openai-news cls eastmoney china-gold'.split()+social
@@ -239,10 +245,14 @@ def sync_titles():
             if r['latest']!=r['indexed_ts']:
                 index_titles(r['id'],r['latest'],snapshot(r)['entries'])
 
-def record(key,now,start,total,error=''):
+def record(key,now,start,total,error='',*,route='direct',used_cn=0,code='',http_status=0,detail='',target=''):
     center.record(now,error)
-    db.execute('insert into attempts(id,ts,duration,total,error) values(?,?,?,?,?)',
-               (key,now,round((time.monotonic()-start)*1000),total,error))
+    dur=round((time.monotonic()-start)*1000)
+    code_val=code or ('OK' if not error else '')
+    db.execute('insert into attempts(id,ts,duration,total,error,route,used_cn,code) values(?,?,?,?,?,?,?,?)',
+               (key,now,dur,total,error,route,int(bool(used_cn)),code_val))
+    db.execute('insert or replace into source_diag(id,ts,duration,route,used_cn,code,http_status,error,detail,target) values(?,?,?,?,?,?,?,?,?,?)',
+               (key,now,dur,route,int(bool(used_cn)),code_val,int(http_status or 0),error,detail,target))
     if error:
         prior=db.execute('select tries from retries where id=?',(key,)).fetchone()
         tries=prior[0]+1 if prior else 1
@@ -256,11 +266,7 @@ def record(key,now,start,total,error=''):
         db.execute('delete from retries where id=?',(key,))
 
 def short_error(exc):
-    if isinstance(exc,httpx.HTTPStatusError):
-        return f'HTTP {exc.response.status_code}'
-    if isinstance(exc,httpx.ProxyError):
-        return 'ProxyError'
-    return type(exc).__name__
+    return ops.classify_error(exc)['short']
 
 locks=set()
 _bg_tasks=set()
@@ -269,17 +275,24 @@ def _spawn_bg(coro):
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
     return task
-async def collect(s):
+async def collect(s,force_cn=False):
     key=s['id']
     if key in locks or len(locks)>=ops.concurrency:
-        return
+        return dict(ok=False,total=0,duration=0,route='',used_cn=0,code='BUSY',error='采集任务繁忙',detail='并发槽位已满，请稍后重试')
     locks.add(key)
     start=time.monotonic()
+    route='direct'
+    used_cn=0
+    detail=''
+    target=''
     try:
         if s['url'].startswith('json|'):
+            raw_target=s['url'].split('|',2)[1]
+            target=ops.sanitize_url(raw_target)
             async def _fetch_once(p=''):
                 return await (json_input(s['url'],proxy=p) if p else json_input(s['url']))
         elif s['url']:
+            target=ops.sanitize_url(s['url'])
             async def _fetch_once(p=''):
                 return await (rss_input(s['url'],proxy=p) if p else rss_input(s['url']))
         else:
@@ -293,20 +306,44 @@ async def collect(s):
                 if not data:
                     raise ValueError('empty')
                 return data
-        if ops.should_use_cn(key):
-            async with asyncio.timeout(22):
-                items=await _fetch_once(ops.cn_proxy)
-        elif ops.cn_fallback and ops.cn_proxy:
-            try:
-                async with asyncio.timeout(12):
-                    items=await _fetch_once()
-            except Exception:
-                async with asyncio.timeout(18):
+        with ops.trace_requests() as trace:
+            if (force_cn and ops.cn_proxy) or ops.should_use_cn(key):
+                route='cn_proxy'
+                used_cn=1
+                async with asyncio.timeout(22):
                     items=await _fetch_once(ops.cn_proxy)
                 ops.mark_cn_routed(key)
-        else:
-            async with asyncio.timeout(22):
-                items=await _fetch_once()
+                detail='已通过国内代理直接采集成功'
+            elif ops.cn_fallback and ops.cn_proxy:
+                try:
+                    async with asyncio.timeout(12):
+                        items=await _fetch_once()
+                    detail='直连采集成功（未使用国内代理）'
+                except Exception as exc1:
+                    d1=ops.classify_error(exc1)
+                    if not target and d1['target']:
+                        target=d1['target']
+                    route='fallback_cn'
+                    used_cn=1
+                    try:
+                        async with asyncio.timeout(18):
+                            items=await _fetch_once(ops.cn_proxy)
+                    except Exception as exc2:
+                        d2=ops.classify_error(exc2)
+                        if not target and d2['target']:
+                            target=d2['target']
+                        detail=f"直连失败({d1['code']}: {d1['short']}) → 国内代理重试失败({d2['code']}: {d2['short']})"
+                        if not target and trace:
+                            target=trace[-1][0]
+                        raise exc2
+                    ops.mark_cn_routed(key)
+                    detail=f"直连失败({d1['code']}: {d1['short']}) → 已切国内代理成功"
+            else:
+                async with asyncio.timeout(22):
+                    items=await _fetch_once()
+                detail='直连采集成功（未启用国内代理）'
+            if not target and trace:
+                target=trace[-1][0]
         if not items:
             raise ValueError('empty')
         for x in items:
@@ -324,7 +361,7 @@ async def collect(s):
             same=(sig==prev_sig)
         with db:
             members.scan(s,items)
-            record(key,now,start,len(items))
+            record(key,now,start,len(items),route=route,used_cn=used_cn,code='OK',detail=detail,target=target)
             if s['section']=='boards' and '/' in public_cache and not public_cache['/'][4]:
                 public_cache.pop('/',None)
             if not same or not db.execute('select 1 from headlines where id=? limit 1',(key,)).fetchone():
@@ -334,12 +371,22 @@ async def collect(s):
             else:
                 db.execute('insert or replace into history values(?,?,?)',(key,now,zlib.compress(json.dumps(items,ensure_ascii=False).encode(),3)))
             db.execute('update sources set attempt=?,error="" where id=?',(now,key))
+        return dict(ok=True,total=len(items),duration=round((time.monotonic()-start)*1000),route=route,used_cn=used_cn,code='OK',error='',detail=detail)
     except Exception as e:
-        err=short_error(e)
+        info=ops.classify_error(e)
+        err=info['short']
+        if not target and info['target']:
+            target=info['target']
+        if not detail:
+            if route=='cn_proxy':
+                detail=f"国内代理直访失败({info['code']}: {err})"
+            else:
+                detail=f"直连失败({info['code']}: {err})" + ('' if ops.cn_proxy else '，当前未配置国内代理')
         with db:
             now=int(time.time())
-            record(key,now,start,0,err)
+            record(key,now,start,0,err,route=route,used_cn=used_cn,code=info['code'],http_status=info['http_status'],detail=detail,target=target)
             db.execute('update sources set attempt=?,error=? where id=?',(now,err,key))
+        return dict(ok=False,total=0,duration=round((time.monotonic()-start)*1000),route=route,used_cn=used_cn,code=info['code'],error=err,detail=detail)
     finally:
         locks.discard(key)
 
@@ -714,7 +761,7 @@ async def auth(request:Request,user=Depends(HTTPBasic())):
         raise HTTPException(401,headers={'WWW-Authenticate':'Basic'})
 
 ADMIN_TABS=(
-    'overview','analytics','tasks','transfer','audit',
+    'overview','failures','analytics','tasks','transfer','audit',
     'sources','runtime','quality','storage','collector',
     'content','design','searchTools','seo','members','logs',
 )
@@ -750,7 +797,9 @@ async def admin(request:Request):
         digests=rows('select day,ts,summary from digests order by day desc limit 10') if tab=='content' else []
         cn_routed_count=sum(1 for exp in ops.cn_routed.values() if exp>time.monotonic()) if tab=='collector' else 0
         cn_cfg=ops.cn_proxy_view(cfg_all) if tab=='collector' else {}
-        return render(request,'站点管理','admin',tab=tab,health=health,logs=logs,keys=content.credentials(cfg_all) if tab=='content' else {},usage=ai_count() if tab=='content' else 0,insights=insights,digests=digests,cn_routed_count=cn_routed_count,cn_cfg=cn_cfg,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('searchTools','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab=='members' else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('overview','analytics','tasks','transfer','audit') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('runtime','quality','storage') else {'hits':ops.hits,'misses':ops.misses,'hit_rate':0.0,'cache_pages':len(public_cache),'cache_mem':len(_mem_cache),'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**{k:v for k,v in cfg_all.items() if k not in ('ai_api_key','cn_pass','cn_proxy')}},catalog=sources(True) if tab=='sources' else [],csrf=csrf)
+        global_alerts=center.alerts_summary()
+        failures=ops.failures_dashboard(request.query_params.get('code',''),request.query_params.get('route',''),request.query_params.get('q','')) if tab=='failures' else {}
+        return render(request,'站点管理','admin',tab=tab,health=health,logs=logs,keys=content.credentials(cfg_all) if tab=='content' else {},usage=ai_count() if tab=='content' else 0,insights=insights,digests=digests,cn_routed_count=cn_routed_count,cn_cfg=cn_cfg,cn_configured=bool(ops.cn_proxy),global_alerts=global_alerts,failures=failures,api_key_set=bool(os.getenv('API_KEY','').strip()),counts=counts,seo_stats=seo.dashboard() if tab in ('searchTools','seo') else {'checks':[],'score':0,'sections':search_tools.sections,'fields':search_tools.fields,'spiders':[],'pushes':[],'bots':[],'submitted':[],'titles':0,'days':0,'topics':0,'media':0,'r2':False,'site_ok':False},ops=members.dashboard(request.query_params.get('user','')[:24]) if tab=='members' else {'users':[],'query':'','total':0,'days':[],'pages':[]},imported=request.query_params.get("imported")=="1",center=center.dashboard() if tab in ('overview','analytics','tasks','transfer','audit') else {'series':[],'peak':1,'alerts':[],'terms':[],'boards':[],'channels':center.alert_channels(),'audit':[]},runtime=ops.dashboard() if tab in ('runtime','quality','storage') else {'hits':ops.hits,'misses':ops.misses,'hit_rate':0.0,'cache_pages':len(public_cache),'cache_mem':len(_mem_cache),'cutoff':int(time.time())-7*86400,'old':0,'reusable':0,'files':0,'mb':0,'paused':[],'reasons':[],'rates':[],'dedup_saved':int(cfg_all.get('dedup_saved',0))},cfg={'proxy':ops.original,**{k:v for k,v in cfg_all.items() if k not in ('ai_api_key','cn_pass','cn_proxy')}},catalog=sources(True) if tab=='sources' else [],csrf=csrf)
     async with request.form() as f:
         if not hmac.compare_digest(str(f.get('csrf','')),csrf):
             raise HTTPException(403)
@@ -938,12 +987,63 @@ async def admin_action(f):
                     db.executemany('insert or replace into settings values(?,?)',values.items())
                 ops.configure(settings())
                 config.ROUTE_PROXY=merged
+        elif f.get('action')=='retry_batch':
+            raw_ids=json.loads(f.get('ids','[]'))
+            force_cn=(f.get('force_cn')=='1')
+            if force_cn and not ops.cn_proxy:
+                raise HTTPException(400,'未配置国内代理，请先在「采集与代理」中填写')
+            if not isinstance(raw_ids,list) or not 1<=len(raw_ids)<=10:
+                raise ValueError
+            targets=[find(k) for k in raw_ids if isinstance(k,str)]
+            with db:
+                db.executemany('delete from pauses where id=?',[(s['id'],) for s in targets])
+                db.executemany('delete from retries where id=?',[(s['id'],) for s in targets])
+            async def _run_batch(srcs,use_cn):
+                for src in srcs:
+                    try:
+                        await (collect(src,force_cn=True) if use_cn else collect(src))
+                    except Exception:
+                        pass
+            _spawn_bg(_run_batch(targets,force_cn))
+            status('retry_status',f"已提交 {len(targets)} 个渠道后台重试（{'强制国内代理' if force_cn else '按默认策略'}），请稍后刷新查看结果")
+            clear_caches()
+            return RedirectResponse('/admin?tab=failures',303)
+        elif f.get('action')=='unpause_all':
+            with db:
+                n_p=db.execute('delete from pauses').rowcount
+                n_r=db.execute('delete from retries').rowcount
+            status('retry_status',f'已解除 {n_p} 个自动暂停与 {n_r} 个待重试记录，下次调度将重新采集')
+            return RedirectResponse('/admin?tab=failures',303)
+        elif f.get('action')=='disable_one':
+            key=f.get('id','')
+            with db:
+                if db.execute('update sources set enabled=0 where id=?',(key,)).rowcount!=1:
+                    raise ValueError
+                db.execute('delete from pauses where id=?',(key,))
+                db.execute('delete from retries where id=?',(key,))
+            clear_caches()
+            status('retry_status',f'已停用渠道 {key}')
+            return RedirectResponse('/admin?tab=failures',303)
         else:
             key=f.get('id','')
             if f.get('action')=='refresh':
+                force_cn=(f.get('force_cn')=='1')
+                if force_cn and not ops.cn_proxy:
+                    raise HTTPException(400,'未配置国内代理，请先在「采集与代理」中填写')
                 if key in locks or len(locks)>=ops.concurrency:
                     raise HTTPException(409,'采集任务繁忙，请稍后重试')
-                await collect(find(key))
+                src=find(key)
+                res=await (collect(src,force_cn=True) if force_cn else collect(src))
+                if f.get('back')=='failures':
+                    if isinstance(res,dict):
+                        if res.get('ok'):
+                            status('retry_status',f"{src['name']} 重试成功（{res.get('total',0)} 条 · {res.get('duration',0)} ms · {res.get('detail','') or '已恢复'}）")
+                        else:
+                            status('retry_status',f"{src['name']} 重试失败 · {res.get('detail') or res.get('error')}")
+                    else:
+                        status('retry_status',f"已完成 {src['name']} 重试")
+                    clear_caches()
+                    return RedirectResponse('/admin?tab=failures',303)
             else:
                 src_name=f['name'].strip()
                 src_cat=f['cat'].strip()

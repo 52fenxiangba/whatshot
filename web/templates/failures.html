@@ -1,0 +1,74 @@
+{% macro ftok(action) %}<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{action}}">{% endmacro %}
+<article id="failures">
+<div class="adminTitle"><h3>采集失败诊断中心</h3><a href="/admin?tab=collector">代理与采集设置 →</a></div>
+<div class="metrics failMetrics">
+<div>失败渠道<strong>{{failures.total_failed}}</strong></div>
+<div>自动暂停<strong>{{failures.paused_count}}</strong></div>
+<div>失败占比<strong>{{failures.fail_ratio}}%</strong></div>
+<div>国内代理<strong>{{failures.cn_label}}</strong><small>{{'已启用直连失败自动回退 · '~failures.cn_routed_count~' 个源已切' if failures.cn_enabled else ('已配置但未启用自动回退' if failures.cn_configured else '未配置')}}</small></div>
+</div>
+{% if failures.severe_alert %}
+<div class="adminNotice severe">一级告警：大量渠道采集失败（{{failures.total_failed}} / {{failures.attempted_total}}，占比 {{failures.fail_ratio}}%），请优先检查服务器外网连通性或国内代理状态。</div>
+{% endif %}
+{% if cfg.retry_status %}
+<div class="retryBanner" role="status">{{cfg.retry_status}}</div>
+{% endif %}
+{% if failures.total_failed %}
+<div class="links failFilters">
+<a class="{{'chosen' if not failures.code_filter}}" href="/admin?tab=failures{% if failures.route_filter %}&route={{failures.route_filter}}{% endif %}{% if failures.q %}&q={{failures.q|urlencode}}{% endif %}">全部 {{failures.total_failed}}</a>
+{% for code,n in failures.by_code %}
+<a class="{{'chosen' if failures.code_filter==code}}" href="/admin?tab=failures&code={{code|urlencode}}{% if failures.route_filter %}&route={{failures.route_filter}}{% endif %}{% if failures.q %}&q={{failures.q|urlencode}}{% endif %}">{{code}} · {{n}}</a>
+{% endfor %}
+</div>
+<form method="get" class="failSearch">
+<input type="hidden" name="tab" value="failures">
+{% if failures.code_filter %}<input type="hidden" name="code" value="{{failures.code_filter}}">{% endif %}
+<select name="route" aria-label="按代理路径筛选">
+<option value="" {{'selected' if not failures.route_filter}}>全部请求路径</option>
+<option value="direct" {{'selected' if failures.route_filter=='direct'}}>仅直连（未走国内代理）</option>
+<option value="cn" {{'selected' if failures.route_filter=='cn'}}>已走国内代理</option>
+</select>
+<input name="q" value="{{failures.q}}" placeholder="按渠道名、ID、错误码或目标地址筛选">
+<button class="primary">筛选</button>
+{% if failures.code_filter or failures.route_filter or failures.q %}<a href="/admin?tab=failures">重置</a>{% endif %}
+</form>
+{% set batch_ids = failures['items'][:10]|map(attribute='id')|list %}
+<div class="failBatch">
+<form method="post">{{ftok('retry_batch')}}<input type="hidden" name="ids" value="{{batch_ids|tojson|forceescape}}"><button {{'disabled' if not batch_ids}}>批量重试当前前 {{batch_ids|length}} 个</button></form>
+<form method="post">{{ftok('retry_batch')}}<input type="hidden" name="force_cn" value="1"><input type="hidden" name="ids" value="{{batch_ids|tojson|forceescape}}"><button {{'disabled' if not batch_ids or not failures.cn_configured}}>批量用国内代理重试前 {{batch_ids|length}} 个</button></form>
+<form method="post">{{ftok('unpause_all')}}<button {{'disabled' if not failures.paused_count}}>解除全部自动暂停</button></form>
+<small>当前匹配 {{failures.matched_total}} 个渠道{% if failures.matched_total>200 %}（仅显示前 200 个）{% endif %}</small>
+</div>
+<div class="failList">
+{% for item in failures['items'] %}
+<section class="failCard">
+<div class="failTop">
+<div><strong>{{item.name}}</strong> <small class="failId">{{item.id}} · {{item.cat}} · {{item.kind}}</small></div>
+<div class="failBadges">
+<span class="failTag code">{{item.code}}{% if item.http_status %} ({{item.http_status}}){% endif %}</span>
+<span class="failTag {{'cn' if item.used_cn else 'direct'}}">{{item.route_label}}</span>
+{% if item.until_ts %}<span class="failTag paused">已暂停至 {{stamp(item.until_ts,'%m-%d %H:%M')}}</span>{% elif item.next_ts %}<span class="failTag retry">第 {{item.tries}} 次待重试 · {{stamp(item.next_ts,'%H:%M')}}</span>{% endif %}
+</div>
+</div>
+<div class="failDiag">
+<div><b>失败原因：</b>{{item.reason}}</div>
+<div><b>排查建议：</b>{{item.advice}}</div>
+<div><b>请求轨迹：</b>{{item.detail}}</div>
+{% if item.target %}<div><b>目标地址：</b><code>{{item.target}}</code></div>{% endif %}
+<small>最近尝试：{{stamp(item.attempt,'%m-%d %H:%M:%S')}} · 耗时 {{item.duration}} ms · 原始错误：{{item.error}}{% if item.cn_routed_active %} · 该源已标记优先国内代理{% endif %}</small>
+</div>
+<div class="failActions">
+<form method="post">{{ftok('refresh')}}<input type="hidden" name="id" value="{{item.id}}"><input type="hidden" name="back" value="failures"><button class="primary">立即重试</button></form>
+<form method="post">{{ftok('refresh')}}<input type="hidden" name="id" value="{{item.id}}"><input type="hidden" name="back" value="failures"><input type="hidden" name="force_cn" value="1"><button {{'disabled' if not failures.cn_configured}}>用国内代理重试</button></form>
+<form method="post">{{ftok('disable_one')}}<input type="hidden" name="id" value="{{item.id}}"><button>停用此源</button></form>
+<a href="/admin?tab=sources&edit={{item.id|urlencode}}">编辑</a>
+</div>
+</section>
+{% else %}
+<p>当前筛选条件下没有失败渠道。</p>
+{% endfor %}
+</div>
+{% else %}
+<div class="failOk"><strong>全部启用渠道采集正常</strong><small>当前没有报错或待排查的数据源。若开启了大量数据源，可定期查看「采集日志」和「采集可用率」。</small></div>
+{% endif %}
+</article>

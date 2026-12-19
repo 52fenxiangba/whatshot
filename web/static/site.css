@@ -185,6 +185,42 @@ body:not(.admin){padding-bottom:calc(62px + env(safe-area-inset-bottom))}
 .proxyRow2{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
 .proxySection{width:100%;margin:14px 0 0;padding-top:16px;border-top:1px solid var(--line)}
 @media(max-width:640px){.proxyRow3,.proxyRow2{grid-template-columns:1fr}}
+.adminMenu a{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.navBadge{background:var(--pink);color:white;font-size:11px;line-height:1;padding:3px 7px;border-radius:99px;font-weight:700}
+.adminNotice{display:block;margin:0 0 14px;padding:12px 16px;border-radius:12px;background:#fff1f5;color:#9f1239;border:1px solid #fecdd3;font-size:14px;line-height:1.5}
+.adminNotice.severe{font-weight:600}
+html.dark .adminNotice{background:#3a1421;color:#fda4af;border-color:#881337}
+.retryBanner{margin:12px 0;padding:11px 14px;border-radius:10px;background:var(--bg);border-left:4px solid var(--accent);font-size:14px}
+.failMetrics{margin:12px 0 16px}.failMetrics>div{flex:1 1 160px}
+.failSearch{align-items:center;margin:10px 0}.failSearch input{flex:1 1 220px}.failSearch select{flex:0 0 auto}
+.failBatch{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:10px 0 16px}
+.failBatch form{margin:0}.failBatch button{border:1px solid var(--line);border-radius:20px;padding:7px 14px;font-size:13px;color:var(--accent)}
+.failBatch button:disabled{opacity:.45;cursor:not-allowed}
+.failList{display:grid;gap:12px}
+.failCard{border:1px solid var(--line);border-radius:14px;padding:15px;background:var(--bg)}
+.failTop{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.failId{display:inline;margin-left:6px;color:var(--mut)}
+.failBadges{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.failTag{font-size:12px;padding:3px 9px;border-radius:99px;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+.failTag.code{color:#e11d48;border-color:#fda4af;background:#fff1f2}
+.failTag.cn{color:#0f766e;border-color:#99f6e4;background:#f0fdfa}
+.failTag.direct{color:#475569;border-color:#cbd5e1;background:#f8fafc}
+.failTag.paused{color:#b45309;border-color:#fcd34d;background:#fffbeb}
+.failTag.retry{color:#1d4ed8;border-color:#93c5fd;background:#eff6ff}
+html.dark .failTag.code{background:#3b121f;color:#fda4af;border-color:#881337}
+html.dark .failTag.cn{background:#0b2d2a;color:#5eead4;border-color:#115e59}
+html.dark .failTag.direct{background:#1e293b;color:#cbd5e1;border-color:#334155}
+html.dark .failTag.paused{background:#332408;color:#fcd34d;border-color:#854d0e}
+html.dark .failTag.retry{background:#172554;color:#93c5fd;border-color:#1e40af}
+.failDiag{margin:10px 0;display:grid;gap:5px;font-size:13px;line-height:1.55}
+.failDiag code{background:var(--card);padding:1px 6px;border-radius:6px;border:1px solid var(--line);word-break:break-all}
+.failActions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:10px}
+.failActions form{margin:0}.failActions button,.failActions a{border:1px solid var(--line);border-radius:20px;padding:6px 14px;font-size:13px}
+.failActions button.primary{border-color:var(--accent)}
+.failActions button:disabled{opacity:.45;cursor:not-allowed}
+.failOk{padding:26px;text-align:center;border-radius:14px;background:var(--bg);color:var(--accent)}
+.logTag{display:inline;margin-left:6px;padding:1px 6px;border-radius:6px;background:var(--bg);color:var(--mut);font-size:11px}
+.logTag.cn{color:#0f766e}
 #searchTools .metaFields label{display:grid;gap:6px;margin:12px 0}
 #searchTools form>label{width:100%}
 #searchTools textarea{width:100%}
