@@ -336,7 +336,7 @@ if(document.querySelector('#queueLive')){
  async function updateJobs(){
   try{
    if(!document.hidden&&!live.contains(document.activeElement)){
-    const r=await fetch('/admin?tab=queue&progress=1',{cache:'no-store'})
+    const r=await fetch('?tab=queue&progress=1',{cache:'no-store'})
     if(r.ok){
      const next=new DOMParser().parseFromString(await r.text(),'text/html').querySelector('#queueLive')
      if(next&&!live.contains(document.activeElement)&&!live.querySelector('button:hover'))live.replaceChildren(...next.childNodes)

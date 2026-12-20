@@ -102,7 +102,10 @@ async def notify_alerts():
         sample='、'.join(f"{x['name']}({x['code']})" for x in fd['items'][:5])
         if sample:
             lines.append('失败示例: '+sample)
-        lines.append('诊断页面: '+w.base+'/admin?tab=failures')
+        if w.templates.globals['admin_path']=='/admin':
+            lines.append('诊断页面: '+w.base+'/admin?tab=failures')
+        else:
+            lines.append('请在后台查看采集失败诊断')
     text='\n'.join(lines)
     sent=False
     err=''
@@ -148,7 +151,7 @@ def dashboard():
         audit=w.rows('select * from admin_log order by seq desc limit 30'))
 
 
-actions={'friends':'保存友情链接','queue':'管理采集队列','metadata':'搜索配置','dead':'导出死链','tasks':'定时任务','export':'导出数据源','import':'导入数据源','settings':'采集与代理',
+actions={'admin_path':'修改后台访问地址','friends':'保存友情链接','queue':'管理采集队列','metadata':'搜索配置','dead':'导出死链','tasks':'定时任务','export':'导出数据源','import':'导入数据源','settings':'采集与代理',
          'runtime':'运行设置','purge':'清空页面缓存','history':'清理历史','images':'清理图片',
          'seo':'SEO 设置','member':'用户状态','content':'内容设置','push':'搜索推送',
          'batch':'批量启停','appearance':'网站设置','refresh':'手动采集',

@@ -60,12 +60,12 @@
   ('内容优化',[('content','内容与 AI'),('friends','友情链接'),('design','网站与 SEO'),('searchTools','搜索优化'),('seo','SEO 与图片')]),
   ('系统管理',[('runtime','运行设置'),('storage','容量与清理'),('members','用户与统计'),('audit','操作日志')]),
 ] %}
-<small>{{group_name}}</small>{% for key,label in items %}<a href="/admin?tab={{key}}" {% if tab==key %}aria-current="page"{% endif %}>{{label}}{% if key=='failures' and counts.failed %}<b class="navBadge">{{counts.failed}}</b>{% endif %}</a>{% endfor %}
+<small>{{group_name}}</small>{% for key,label in items %}<a href="{{admin_path}}?tab={{key}}" {% if tab==key %}aria-current="page"{% endif %}>{{label}}{% if key=='failures' and counts.failed %}<b class="navBadge">{{counts.failed}}</b>{% endif %}</a>{% endfor %}
 {% endfor %}</aside><div class="adminBody" id="overview"><div class="adminTitle"><h1>站点管理</h1><span>{% if cfg.maintenance=='1' %}维护中 · {% endif %}● 服务已运行 {{health.minutes}} 分钟</span></div>
 <article class="monitor"><strong>自动采集{{'已启用' if health.auto else '已暂停'}}</strong><span>正在采集 {{health.busy}}</span><span>待重试 {{health.retry}}</span><span>数据库 {{health.size}} MB</span><span>磁盘剩余 {{health.free}} GB</span></article>
-{% if global_alerts and tab!='failures' %}<a class="adminNotice" href="/admin?tab=failures"><b>异常通知</b>　{{global_alerts|join(' · ')}}　→ 查看采集失败诊断</a>{% endif %}
+{% if global_alerts and tab!='failures' %}<a class="adminNotice" href="{{admin_path}}?tab=failures"><b>异常通知</b>　{{global_alerts|join(' · ')}}　→ 查看采集失败诊断</a>{% endif %}
 {% if tab=='overview' %}
-<section class="health">{% for k,name in [('success','采集成功'),('failed','采集失败'),('pending','等待采集'),('disabled','已停用')] %}<a href="{{'/admin?tab=failures' if k=='failed' else '/admin?tab=sources&state='~k}}"><strong>{{counts[k]}}</strong>{{name}}</a>{% endfor %}</section>
+<section class="health">{% for k,name in [('success','采集成功'),('failed','采集失败'),('pending','等待采集'),('disabled','已停用')] %}<a href="{{admin_path~'?tab=failures' if k=='failed' else admin_path~'?tab=sources&state='~k}}"><strong>{{counts[k]}}</strong>{{name}}</a>{% endfor %}</section>
 {% endif %}
 {% if tab=='queue' %}{% include 'queue.html' %}{% endif %}
 {% if tab=='failures' %}{% include 'failures.html' %}{% endif %}
@@ -108,7 +108,7 @@
 <label>AI 每日请求上限（0 关闭，最多 100）<input type="number" name="quota" min="0" max="100" value="{{cfg.quota or 0}}" required></label>
 <label>分析状态<small>{{cfg.ai_status or '暂无调用记录'}}</small></label>
 <label>敏感词 · 每行一个，最多 100 个<textarea name="blocked" rows="5" maxlength="4000">{{cfg.blocked}}</textarea></label>
-<a href="/admin?tab=friends" class="live">管理页脚友情链接 →</a>
+<a href="{{admin_path}}?tab=friends" class="live">管理页脚友情链接 →</a>
 <button class="primary">保存内容设置</button></form>
 <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="target" value="ai"><input type="hidden" name="back" value="content"><button name="action" value="probe">测试 AI 连通性</button><button name="action" value="ai_now" {{'disabled' if not (keys.AI_API_KEY and keys.AI_BASE_URL and keys.AI_MODEL)}}>立即分析一条热点</button></form>
 {% if cfg.probe_status %}<small>{{cfg.probe_status}}</small>{% endif %}
@@ -176,7 +176,7 @@
 {% endif %}
 {% if tab=='members' %}
 <article id="members"><h3>用户管理 · {{ops.total}} 人</h3>
-<form action="/admin"><input type="hidden" name="tab" value="members"><input name="user" value="{{ops.query}}" placeholder="搜索用户名"><button class="primary">查询</button></form>
+<form action="{{admin_path}}"><input type="hidden" name="tab" value="members"><input name="user" value="{{ops.query}}" placeholder="搜索用户名"><button class="primary">查询</button></form>
 <small>显示最近注册的 50 个匹配账号。停用会注销该账号的所有设备。</small>
 {% for u in ops.users %}<form class="memberRow" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="member"><input type="hidden" name="mid" value="{{u.mid}}"><b>{{u.name}}</b><small>{{stamp(u.created)}} 注册</small><span>{{'正常' if u.enabled else '已停用'}}</span><button name="enabled" value="{{0 if u.enabled else 1}}">{{'停用' if u.enabled else '启用'}}</button></form>{% endfor %}</article>
 <article><h3>访问统计 · 页面浏览量</h3><div class="metrics">{% for d in ops.days %}<div>{{d.day}}<strong>{{d.n}}</strong></div>{% else %}暂无访问{% endfor %}</div>
@@ -184,8 +184,8 @@
 <h3>运行记录</h3><p>最近自动备份　{{cfg.last_backup or '暂无记录'}}<br>邮件通知　{{cfg.mail_status or '暂无记录'}}<br>最近维护异常　{{cfg.maintenance_error or '无'}}</p></article>
 {% endif %}
 {% if tab in ('overview','logs') %}
-<article id="logs"><div class="adminTitle"><h3>{{'最近 50 次采集' if tab=='logs' else '最近 10 次采集'}}</h3>{% if tab=='overview' %}<a href="/admin?tab=logs">查看全部日志 →</a>{% endif %}</div>
-{% for r in logs %}<a class="logrow" href="{{'/admin?tab=failures&q='~(r.id|urlencode) if r.error else '/admin?tab=sources&edit='~(r.id|urlencode)}}"><small>{{stamp(r.ts,'%m-%d %H:%M:%S')}}</small><span>{{r.name}}{% if r.route=='fallback_cn' %} <small class="logTag cn">直连→国内代理</small>{% elif r.route=='cn_proxy' or r.used_cn %} <small class="logTag cn">国内代理</small>{% elif r.route=='direct' %} <small class="logTag">直连</small>{% endif %}</span><span class="{{'bad' if r.error}}">{{(r.code~' · '~r.error if r.code and r.code!=r.error else r.error) if r.error else (r.total|string+' 条')}}</span><small>{{r.duration}} ms</small></a>{% else %}<p>暂无记录，下一次采集完成后显示。</p>{% endfor %}</article>
+<article id="logs"><div class="adminTitle"><h3>{{'最近 50 次采集' if tab=='logs' else '最近 10 次采集'}}</h3>{% if tab=='overview' %}<a href="{{admin_path}}?tab=logs">查看全部日志 →</a>{% endif %}</div>
+{% for r in logs %}<a class="logrow" href="{{admin_path~'?tab=failures&q='~(r.id|urlencode) if r.error else admin_path~'?tab=sources&edit='~(r.id|urlencode)}}"><small>{{stamp(r.ts,'%m-%d %H:%M:%S')}}</small><span>{{r.name}}{% if r.route=='fallback_cn' %} <small class="logTag cn">直连→国内代理</small>{% elif r.route=='cn_proxy' or r.used_cn %} <small class="logTag cn">国内代理</small>{% elif r.route=='direct' %} <small class="logTag">直连</small>{% endif %}</span><span class="{{'bad' if r.error}}">{{(r.code~' · '~r.error if r.code and r.code!=r.error else r.error) if r.error else (r.total|string+' 条')}}</span><small>{{r.duration}} ms</small></a>{% else %}<p>暂无记录，下一次采集完成后显示。</p>{% endfor %}</article>
 {% endif %}</div>
 {% elif section=='archive' %}
 <h1>{{title}}</h1>{% if dates %}<label>跳转日期 <input type="date" id="calendar" min="{{dates[-1]}}" max="{{dates[0]}}" value="{{day}}" data-dates="{{dates|tojson|forceescape}}"></label><small id="dateHint" role="status"></small>{% endif %}<p>按日期回看各平台当天最后一次采集成功的榜单。</p>
@@ -277,5 +277,5 @@
 {% endfor %}
 </section>
 {% endif %}
-<footer class="foot">{{brand}} · 独立部署版{% if cfg.icp %}　<a href="https://beian.miit.gov.cn/" rel="nofollow">{{cfg.icp}}</a>{% endif %}　<a href="https://github.com/52fenxiangba/whatshot/tree/web-site">GitHub</a>　<a href="/digest">每日简报</a><a href="/archive">每日归档</a><a href="/topics">热门话题</a><a href="/developers">开发者 / MCP</a><a href="/sitemap.xml">站点地图</a></footer>{% if section!='admin' %}<div class="dock" role="navigation" aria-label="手机快捷导航">{% for path,label in [('/','首页'),('/events','热点'),('/news','热榜'),('/search','搜索'),('/account','我的')] %}<a href="{{path}}">{{label}}</a>{% endfor %}</div>{% endif %}</body></html>
+<footer class="foot">{{brand}} · 独立部署版{% if cfg.icp %}　<a href="https://beian.miit.gov.cn/" rel="nofollow">{{cfg.icp}}</a>{% endif %}　<a href="https://hot.52fxb.com/">hot.52fxb.com</a>　<a href="/digest">每日简报</a><a href="/archive">每日归档</a><a href="/topics">热门话题</a><a href="/developers">开发者 / MCP</a><a href="/sitemap.xml">站点地图</a></footer>{% if section!='admin' %}<div class="dock" role="navigation" aria-label="手机快捷导航">{% for path,label in [('/','首页'),('/events','热点'),('/news','热榜'),('/search','搜索'),('/account','我的')] %}<a href="{{path}}">{{label}}</a>{% endfor %}</div>{% endif %}</body></html>
 

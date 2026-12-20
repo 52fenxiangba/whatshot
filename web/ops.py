@@ -108,7 +108,7 @@ def explain_code(code, error=''):
             return (f'目标站服务器内部错误（HTTP {st}）', '属于上游站点临时故障，通常稍后重试即可恢复。')
         return (f'目标站返回异常状态码（HTTP {st or error}）', '可查看上游是否改版或尝试通过国内代理访问。')
     if c == 'PROXY_ERROR':
-        return ('国内代理连接或认证失败', '请检查 /admin?tab=collector 中的代理 IP（Docker 网关如 172.18.0.1）、端口与账号密码，并先测试代理连通性。')
+        return ('国内代理连接或认证失败', '请检查后台「采集与代理」中的代理 IP（Docker 网关如 172.18.0.1）、端口与账号密码，并先测试代理连通性。')
     if c == 'TIMEOUT':
         return ('请求超时未响应', '常见于海外服务器直连国内站点受阻或目标站响应过慢，可尝试「用国内代理重试」。')
     if c == 'SSL_ERROR':
@@ -349,7 +349,21 @@ def install(module):
     @w.app.middleware('http')
     async def gate(request, call_next):
         path = request.url.path
-        if maintenance and path not in ('/admin','/robots.txt') and not path.startswith('/static/'):
+        # Resolve the public entry before routing, authentication and visit tracking.
+        entry=w.templates.globals['admin_path']
+        if path==entry or path==entry+'/':
+            request.scope.update(path='/admin',raw_path=b'/admin')
+            response=await call_next(request)
+            location=response.headers.get('location','')
+            if location.startswith('/admin?'):
+                response.headers['location']=w.templates.globals['admin_path']+location[6:]
+            response.headers['Referrer-Policy']='no-referrer'
+            response.headers['Cache-Control']='no-store'
+            response.headers['X-Robots-Tag']='noindex, nofollow'
+            return response
+        if path.rstrip('/')=='/admin':
+            return notice(404,missing)
+        if maintenance and path!='/robots.txt' and not path.startswith('/static/'):
             response = notice(503, '网站维护中，请稍后再试')
             response.headers['Retry-After'] = '300'
             return response

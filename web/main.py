@@ -515,7 +515,7 @@ def hotfmt(v):
         return str(int(v) if isinstance(v,float) and v.is_integer() else v)
     return str(v)
 assets={name:hashlib.sha256((root/'static'/name).read_bytes()).hexdigest()[:8] for name in ('site.css','site.js','discover.js')}
-templates.globals.update(modules=modules,icons=icons,layout=layout,stamp=stamp,hotfmt=hotfmt,highlight=highlight,assets=assets,nav=nav,base=base)
+templates.globals.update(modules=modules,icons=icons,layout=layout,stamp=stamp,hotfmt=hotfmt,highlight=highlight,assets=assets,nav=nav,base=base,admin_path=settings().get('admin_path','/admin'))
 
 def render(req,title,section='',**ctx):
     ctx['friends']={}
@@ -853,6 +853,17 @@ def friend_settings(raw):
 async def admin_action(f):
     global blocked
     try:
+        if f.get('action')=='admin_path':
+            path='/'+f.get('path','').strip().removeprefix('/')
+            reserved=set(nav)|{'news','newsflash','ai-timeline','search','saved','developers'}
+            reserved.update(route.path.split('/')[1] for route in app.routes)
+            if (not re.fullmatch(r'/[A-Za-z0-9][A-Za-z0-9_-]{3,47}',path)
+                    or (path!='/admin' and path[1:].lower() in reserved)):
+                raise HTTPException(400,'路径无效或与现有栏目冲突，请使用 4–48 位字母、数字、短横线或下划线，以字母或数字开头')
+            with db:
+                db.execute("insert or replace into settings values('admin_path',?)",(path,))
+            templates.globals['admin_path']=path
+            return RedirectResponse(path+'?tab=runtime',303)
         if f.get('action')=='queue':
             return queueing.control(f)
         if f.get('action')=='metadata':

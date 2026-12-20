@@ -1,5 +1,10 @@
 {% macro controls(action) %}<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{action}}">{% endmacro %}
 {% if tab=='runtime' %}
+<article id="adminEntry"><h3>后台访问地址</h3>
+<p>当前入口 <code>{{admin_path}}</code>。保存后立即跳转，旧地址失效，登录账号和密码保持不变。请先同步宝塔的访问限制，再保存并收藏新地址。</p>
+<form method="post">{{controls('admin_path')}}<label>后台路径（4–48 位，字母或数字开头，可含短横线和下划线）
+<input name="path" value="{{admin_path}}" required maxlength="49" autocomplete="off" spellcheck="false" pattern="\/?[A-Za-z0-9][A-Za-z0-9_\-]{3,47}"></label>
+<button class="primary">保存后台地址</button></form><small>填入 /admin 可恢复默认路径。</small></article>
 <article id="runtime"><h3>运行设置</h3>
 <p>全站公开页缓存 · 本次启动命中 {{runtime.hits}} 次，回源渲染 {{runtime.misses}} 次（命中率 {{runtime.hit_rate}}%）· 已缓存页面 {{runtime.cache_pages}} 个 · 内存聚合缓存 {{runtime.cache_mem}} 组</p>
 <form method="post">{{controls('runtime')}}
@@ -15,9 +20,9 @@
 <article id="quality"><h3>采集可用率</h3>
 <p>按保留的采集记录计算，最差优先。连续失败三次按错误类型暂停 1 至 24 小时，探测成功后恢复，也可点击来源手动采集。</p>
 <strong>自动暂停 · {{runtime.paused|length}}</strong>
-<div class="rateList">{% for r in runtime.paused %}<a href="/admin?tab=sources&edit={{r.id|urlencode}}">{{r.name}} · {{stamp(r.until_ts)}} 后探测</a>{% endfor %}</div>
+<div class="rateList">{% for r in runtime.paused %}<a href="{{admin_path}}?tab=sources&edit={{r.id|urlencode}}">{{r.name}} · {{stamp(r.until_ts)}} 后探测</a>{% endfor %}</div>
 <div class="links">{% for r in runtime.reasons %}<span>{{r.error}} × {{r.n}}</span>{% else %}暂无失败记录{% endfor %}</div>
-<div class="rateList">{% for r in runtime.rates %}<a href="/admin?tab=sources&edit={{r.id|urlencode}}"><span>{{r.name}}</span><small>{{r.ok}} / {{r.n}}</small><strong>{{r.rate}}%</strong></a>{% else %}等待首次采集{% endfor %}</div></article>
+<div class="rateList">{% for r in runtime.rates %}<a href="{{admin_path}}?tab=sources&edit={{r.id|urlencode}}"><span>{{r.name}}</span><small>{{r.ok}} / {{r.n}}</small><strong>{{r.rate}}%</strong></a>{% else %}等待首次采集{% endfor %}</div></article>
 {% endif %}
 {% if tab=='storage' %}
 <article id="storage"><h3>容量与清理</h3>
