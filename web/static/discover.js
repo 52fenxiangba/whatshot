@@ -168,7 +168,74 @@
    layout();cards();status.textContent='已恢复默认布局'
   }
   layout();cards()
-  fetch('/account/state',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(st=>{
+  function watch(nodes,margin,load){
+   if(!window.IntersectionObserver){nodes.forEach(load);return}
+   const observer=new IntersectionObserver(entries=>{
+    for(const e of entries)if(e.isIntersecting){
+     observer.unobserve(e.target)
+     load(e.target)
+    }
+   },{rootMargin:margin})
+   nodes.forEach(el=>observer.observe(el))
+  }
+  // Limit simultaneous third-party requests. Keep the initial on failure.
+  const pending=[],icons=new Map()
+  let active=0
+  function pump(){
+   while(active<3&&pending.length){
+    active++
+    const {src,resolve}=pending.shift()
+    const img=new Image()
+    img.fetchPriority='low'
+    img.referrerPolicy='no-referrer'
+    img.decoding='async'
+    img.className='platform'
+    img.alt=''
+    const timer=setTimeout(()=>{img.removeAttribute('src');finish(null)},5000)
+    function finish(value){
+     clearTimeout(timer)
+     img.onload=img.onerror=null
+     resolve(value)
+     active--
+     pump()
+    }
+    img.onload=()=>finish(img)
+    img.onerror=()=>finish(null)
+    img.src=src
+   }
+  }
+  function badges(root){
+   const nodes=root.querySelectorAll('[data-icon]:not([data-watched])')
+   nodes.forEach(el=>el.dataset.watched='')
+   watch(nodes,'80px',el=>{
+    const src=el.dataset.icon
+    if(!icons.has(src)){
+     icons.set(src,new Promise(resolve=>pending.push({src,resolve})))
+     pump()
+    }
+    icons.get(src).then(img=>{
+     if(img){el.append(img.cloneNode());el.classList.add('loaded')}
+    })
+   })
+  }
+  async function fill(el){
+   try{
+    const response=await fetch('/home-parts/'+el.dataset.module,{signal:AbortSignal.timeout(10000)})
+    if(!response.ok)throw Error()
+    const data=await response.json()
+    el.innerHTML=data.html
+    el.removeAttribute('data-later')
+    badges(el)
+   }catch{
+    el.removeAttribute('data-later')
+    const retry=make('button','重新加载')
+    retry.onclick=()=>{retry.remove();fill(el)}
+    el.append(retry)
+   }
+  }
+  watch(features.querySelectorAll('[data-later]'),'420px 0px',fill)
+  requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(()=>badges(document),350)))
+  fetch('/account/state',{cache:'no-store',priority:'low'}).then(r=>r.ok?r.json():null).then(st=>{
    if(!st||!st.login)return
    isLogin=true;cloudCsrf=st.csrf||''
    if(st.layout&&!localStorage.homeLayout){

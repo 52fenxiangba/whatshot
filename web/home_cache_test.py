@@ -13,6 +13,11 @@ async def run():
         first=await c.get('/')
         print('cold ms',round((time.perf_counter()-t)*1000,2))
         assert '首次标题' in first.text
+        assert 'data-later' in first.text and '常刷的平台' not in first.text
+        part=await c.get('/home-parts/top')
+        assert '常刷的平台' in part.json()['html']
+        assert (await c.get('/home-parts/unknown')).status_code==404
+        assert 'data-icon=' in first.text and '<img class="platform"' not in first.text
         t=time.perf_counter()
         for _ in range(20):
             assert (await c.get('/')).headers['x-home-cache']=='HIT'
@@ -43,6 +48,29 @@ async def run():
         await asyncio.gather(*(c.get('/') for _ in range(6)))
         assert w.ops.misses==3,w.ops.misses
         print('PASS stale, refresh, single build')
+        # Capture actual ASGI delivery, not the completion of background work.
+        count=lambda:w.db.execute("select sum(n) from views where page='home'").fetchone()[0]
+        before=count()
+        sent=asyncio.Event()
+        async def send(msg):
+            if msg['type']=='http.response.body' and not msg.get('more_body'):
+                sent.set()
+        async def receive():
+            await asyncio.Event().wait()
+        scope=dict(type='http',method='GET',path='/',headers=[],query_string=b'',http_version='1.1')
+        w.db.execute('begin immediate')
+        try:
+            t=time.perf_counter()
+            request=asyncio.create_task(w.app(scope,receive,send))
+            await asyncio.wait_for(sent.wait(),1)
+            print('locked response ms',round((time.perf_counter()-t)*1000,2))
+        finally:
+            w.db.rollback()
+        await request
+        assert count()==before+1
+        w.ops.ttl=0
+        full=await c.get('/')
+        assert '常刷的平台' in full.text and 'data-later' not in full.text
     w.db.close()
 with tempfile.TemporaryDirectory() as tmp:
     os.environ.update(WEB_DB=str(Path(tmp)/'test.sqlite'),COLLECT='0',ADMIN_PASSWORD='testonly',USE_LOG_FILE='false')

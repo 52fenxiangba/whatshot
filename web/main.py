@@ -535,14 +535,18 @@ def render(req,title,section='',**ctx):
     categories=json.loads(ctx['cfg'].get('link_categories','{}'))
     for name,url in json.loads(ctx['cfg'].get('links','[]')):
         ctx['friends'].setdefault(categories.get(url,'友情链接'),[]).append((name,url))
-    body=templates.get_template('page.html').render(title=title,section=section,**seo.metadata(req,title,section,ctx),**ctx)
-    return HTMLResponse(body,headers={
+    parts={}
+    body=templates.get_template('page.html').render(title=title,section=section,
+        parts=parts if not section and ops.ttl else None,**seo.metadata(req,title,section,ctx),**ctx)
+    response=HTMLResponse(body,headers={
         'X-Frame-Options':'DENY',
         'X-Content-Type-Options':'nosniff',
         'Referrer-Policy':'strict-origin-when-cross-origin',
         'Cache-Control':'no-store',
         'Content-Security-Policy':"default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     })
+    response.home_parts=parts
+    return response
 
 def snapshot(s,ts=0):
     r=db.execute('select ts,items from history where id=? and ts<=? order by ts desc limit 1',(s['id'],ts or 9999999999)).fetchone()
@@ -683,11 +687,13 @@ async def cached_html(request,cache_key,builder,*,ttl_override=0,version=None,ha
     swr=min(ttl*2,300)
     res.headers['Cache-Control']=f'public, max-age={max_age}, stale-while-revalidate={swr}'
     if cache_key=='/':
-        res.headers['Cache-Control']='public, max-age=0, must-revalidate'
+        res.headers['Cache-Control']=f'public, max-age={min(ttl,30)}, stale-while-revalidate=30'
         res.headers['X-Home-Cache']='MISS'
     res.headers['ETag']=etag
     hdrs={k:v for k,v in res.headers.items() if k.lower()!='content-length'}
     meta={'snapshot_time':getattr(request.state,'snapshot_time',None),'item':getattr(request.state,'visit_item',None)}
+    if cache_key=='/':
+        meta['parts']=res.home_parts
     if len(public_cache)>=512:
         for k in [k for k,v in public_cache.items() if k!='/' and v[0]<=now_mono]:
             public_cache.pop(k,None)
@@ -1373,6 +1379,19 @@ async def verification_file(verification:str):
     if not content.index_key() or verification!=content.index_key():
         raise HTTPException(404)
     return Response(verification,media_type='text/plain')
+
+@app.get('/home-parts/{key}')
+async def home_part(key:str):
+    if key not in modules or not ops.ttl:
+        raise HTTPException(404)
+    entry=public_cache.get('/')
+    if not entry or entry[5]!=blocked or entry[0]+300<=time.monotonic():
+        await page(Request(dict(type='http',method='GET',path='/',headers=[],query_string=b'')))
+        entry=public_cache.get('/')
+    parts=entry[6]['parts'] if entry else {}
+    if key not in parts:
+        raise HTTPException(404)
+    return JSONResponse({'html':parts[key]},headers={'Cache-Control':f'public, max-age={min(ops.ttl,30)}'})
 
 @app.get('/')
 @app.get('/{section}')

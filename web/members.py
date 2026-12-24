@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import closing
+from starlette.background import BackgroundTask
 import hashlib
 import hmac
 import os
@@ -379,6 +381,14 @@ def install(module):
     w.app.add_api_route('/account',account,methods=['GET','POST'])
     w.app.add_api_route('/rss/u/{token}',user_feed)
 
+    def record_home(day):
+        # A collector holding the SQLite writer lock must not delay the homepage.
+        try:
+            with closing(sqlite3.connect(w.database,timeout=5)) as conn, conn:
+                conn.execute("insert into views values(?,'home',1) on conflict(day,page) do update set n=n+1",(day,))
+        except sqlite3.Error:
+            w.logging.warning('首页访问计数写入失败',exc_info=True)
+
     @w.app.middleware('http')
     async def traffic(request,call_next):
         response=await call_next(request)
@@ -390,6 +400,9 @@ def install(module):
             has_seen=response.status_code==200 and hasattr(request.state,'snapshot_time')
             agent=request.headers.get('user-agent','').lower()
             is_bot=(not path.startswith(('/account','/admin','/rss/u/')) and any(b.lower() in agent for b in w.seo.bots))
+            if path=='/' and track_html and not is_bot and w.database!=':memory:':
+                response.background=BackgroundTask(record_home,datetime.now().date().isoformat())
+                return response
             if track_html or has_seen or is_bot:
                 with w.db:
                     w.search_tools.track(request,response.status_code)

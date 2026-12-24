@@ -263,3 +263,8 @@ mark{background:color-mix(in srgb,var(--accent) 22%,transparent);color:inherit;p
 .friendGroup{display:block}
 .friendGroup a{padding:12px 0}
 }
+
+#features [data-later]{min-height:350px;display:grid;place-items:center}
+#features [data-later][hidden]{display:none}
+#features [data-later][data-module="top"]{min-height:750px}
+#features .open-section{display:inline-block;padding:24px}
