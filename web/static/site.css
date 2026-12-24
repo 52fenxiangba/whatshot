@@ -268,3 +268,7 @@ mark{background:color-mix(in srgb,var(--accent) 22%,transparent);color:inherit;p
 #features [data-later][hidden]{display:none}
 #features [data-later][data-module="top"]{min-height:750px}
 #features .open-section{display:inline-block;padding:24px}
+@supports(content-visibility:auto){
+ .eventslist>article{content-visibility:auto;contain-intrinsic-size:auto 340px}
+ main>.grid>article{content-visibility:auto;contain-intrinsic-size:auto 560px}
+}

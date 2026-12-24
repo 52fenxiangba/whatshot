@@ -58,7 +58,7 @@ def _build_gold_snapshot(catalog, days=7, with_history=True):
         prices.append(dict(target, brand=b['name'], key=b['id'], ts=b['ts']))
         if with_history:
             b_days = brand_map.setdefault(b['name'], {})
-            for r in w.db.execute(
+            for r in w.read_db().execute(
                 "select max(ts),items from history where id=? and ts>? group by date(ts,'unixepoch','localtime')",
                 (b['id'], cutoff),
             ):

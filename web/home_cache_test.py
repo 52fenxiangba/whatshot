@@ -68,7 +68,16 @@ async def run():
             w.db.rollback()
         await request
         assert count()==before+1
+        warm={'X-Whatshot-Preload':'1'}
+        for path in ['/events','/news','/newsflash','/social','/gold','/topics','/digest',
+                     '/archive','/ai-timeline','/developers','/search','/saved','/events?ai=1',
+                     '/events?view=cross','/events?view=rising','/boards','/flash']:
+            r=await c.get(path,headers=warm)
+            assert r.status_code==200 and 'max-age=' in r.headers['cache-control'],path
+        assert count()==before+1
+        print('PASS 17 background pages')
         w.ops.ttl=0
+        assert (await c.get('/news',headers=warm)).status_code==204
         full=await c.get('/')
         assert '常刷的平台' in full.text and 'data-later' not in full.text
     w.db.close()

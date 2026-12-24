@@ -7,7 +7,7 @@ import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit, quote
+from urllib.parse import urlsplit, quote, unquote
 from xml.sax.saxutils import escape
 
 import httpx
@@ -508,8 +508,20 @@ def highlight(text,query):
     return Markup(''.join(out))
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 app.add_middleware(GZipMiddleware,minimum_size=1200,compresslevel=4)
+_preload_slot=asyncio.Lock()
 @app.middleware('http')
 async def static_cache(request:Request,call_next):
+    if request.method=='GET' and request.headers.get('x-whatshot-preload')=='1':
+        if not ops.ttl:
+            return Response(status_code=204,headers={'Cache-Control':'no-store'})
+        try:
+            await asyncio.wait_for(_preload_slot.acquire(),timeout=1)
+        except TimeoutError:
+            return Response(status_code=204,headers={'Cache-Control':'no-store'})
+        try:
+            return await call_next(request)
+        finally:
+            _preload_slot.release()
     response=await call_next(request)
     if request.url.path.startswith('/static/') and response.status_code==200:
         response.headers['Cache-Control']='public, max-age=31536000, immutable' if 'v' in request.query_params else 'public, max-age=3600'
@@ -545,6 +557,9 @@ def render(req,title,section='',**ctx):
         'Cache-Control':'no-store',
         'Content-Security-Policy':"default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     })
+    # Only the empty shells are reusable. Favorites are fetched by site.js.
+    if ops.ttl and not req.url.query and section in ('search','saved'):
+        response.headers['Cache-Control']=f'private, max-age={min(ops.ttl,30)}'
     response.home_parts=parts
     return response
 
@@ -710,6 +725,8 @@ async def cached_html(request,cache_key,builder,*,ttl_override=0,version=None,ha
 @app.get('/item/{key}/{uid}.html')
 async def board(request:Request,key:str,uid:str='',ts:int=0):
     s=find(key)
+    if not s['attempt'] and not ts and not uid and request.headers.get('x-whatshot-preload')=='1':
+        return Response(status_code=204,headers={'Cache-Control':'no-store'})
     if not uid and not ts and not s['attempt'] and center.collecting() and len(locks)<ops.concurrency and key not in locks and not queueing.occupied(key) and not queueing.waiting():
         _spawn_bg(collect(s))
     if not 0<=ts<=9999999999:
@@ -1380,6 +1397,32 @@ async def verification_file(verification:str):
         raise HTTPException(404)
     return Response(verification,media_type='text/plain')
 
+@app.post('/local-view')
+async def local_view(request:Request):
+    # Native browser cache hits do not run the normal GET visit handlers.
+    path=unquote(request.headers.get('x-whatshot-path',''))
+    page=path.split('/')[1] if path.startswith('/') else ''
+    if (request.headers.get('sec-fetch-site','same-origin')!='same-origin' or
+        len(path)>512 or page not in {'events','news','boards','newsflash','flash','social','gold',
+        'ai-timeline','archive','digest','topics','topic','trend','feature','focus','developers',
+        'board','item','search','saved'}):
+        raise HTTPException(400)
+    if page in ('board','item'):
+        entry=public_cache.get(path)
+        if not entry:
+            return Response(status_code=204)
+        key=path.split('/')[2]
+        s=find(key)
+        members.remember(request,s,entry[6].get('item'))
+        if page=='board':
+            request.scope['path_params']={'key':key}
+            with db:
+                center.track(request,page)
+    with db:
+        db.execute('insert into views values(?,?,1) on conflict(day,page) do update set n=n+1',
+                   (datetime.now().date().isoformat(),page))
+    return Response(status_code=204)
+
 @app.get('/home-parts/{key}')
 async def home_part(key:str):
     if key not in modules or not ops.ttl:
@@ -1454,8 +1497,15 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
             flash_candidates=[s for s in catalog if s['section']=='flash' and s['attempt'] and not s['error']][:4]
             briefs=snapshots(flash_candidates)
         return render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope_clean,result=res_page,cards=cards,briefs=briefs,prices=prices,trend=trend,brand_trends=brand_trends,stats=stats,group=group,cats=cats,cat=cat,q=q_clean,page=p_num,ai=ai,days=days,hot=hot,view=view,climbs=climbs,cloud=content.cloud(hot),releases=releases,cfg=settings())
+    preload=request.headers.get('x-whatshot-preload')=='1' and database!=':memory:'
+    async def prepare():
+        revision=_cache_rev
+        response=await asyncio.to_thread(build_home,_build_page)
+        if revision!=_cache_rev:
+            return Response(status_code=204,headers={'Cache-Control':'no-store'})
+        return response
     if not cacheable:
-        return _build_page()
+        return await prepare() if preload else _build_page()
     if not section:
         return await home_html(request,_build_page,lambda:bool(built_cards))
     elif section=='events':
@@ -1466,4 +1516,4 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
         cache_key=f'/gold?days={30 if days==30 else 7}&page={max(1,page)}'
     else:
         cache_key=request.url.path
-    return await cached_html(request,cache_key,_build_page,version=blocked,has_cards_fn=lambda:bool(built_cards))
+    return await cached_html(request,cache_key,prepare if preload else _build_page,version=blocked,has_cards_fn=lambda:bool(built_cards))

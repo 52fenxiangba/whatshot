@@ -36,6 +36,59 @@
  }
  if(get('#suggestions'))suggest(get('[name=q]'),get('#suggestions'),false)
 
+  function observeNearby(nodes,margin,load){
+   if(!window.IntersectionObserver){nodes.forEach(load);return}
+   const observer=new IntersectionObserver(entries=>{
+    for(const e of entries)if(e.isIntersecting){
+     observer.unobserve(e.target)
+     load(e.target)
+    }
+   },{rootMargin:margin})
+   nodes.forEach(el=>observer.observe(el))
+  }
+  // Limit simultaneous third-party requests. Keep the initial on failure.
+  const pending=[],icons=new Map()
+  let activeIcons=0
+  function pump(){
+   while(activeIcons<3&&pending.length){
+    activeIcons++
+    const {src,resolve}=pending.shift()
+    const img=new Image()
+    img.fetchPriority='low'
+    img.referrerPolicy='no-referrer'
+    img.decoding='async'
+    img.className='platform'
+    img.alt=''
+    const timer=setTimeout(()=>{img.removeAttribute('src');finish(null)},5000)
+    function finish(value){
+     clearTimeout(timer)
+     img.onload=img.onerror=null
+     resolve(value)
+     activeIcons--
+     pump()
+    }
+    img.onload=()=>finish(img)
+    img.onerror=()=>finish(null)
+    img.src=src
+   }
+  }
+  function badges(root){
+   const nodes=root.querySelectorAll('[data-icon]:not([data-watched])')
+   nodes.forEach(el=>el.dataset.watched='')
+   observeNearby(nodes,'80px',el=>{
+    const src=el.dataset.icon
+    if(!icons.has(src)){
+     icons.set(src,new Promise(resolve=>pending.push({src,resolve})))
+     pump()
+    }
+    icons.get(src).then(img=>{
+     if(img){el.append(img.cloneNode());el.classList.add('loaded')}
+    })
+   })
+  }
+ if(!document.body.classList.contains('admin')){
+  requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(()=>badges(document),350)))
+ }
  if(get('#customize')){
   const features=get('#features'),panel=get('#moduleList'),status=get('#customStatus')
   const original=[...features.querySelectorAll('[data-module]')]
@@ -168,56 +221,6 @@
    layout();cards();status.textContent='已恢复默认布局'
   }
   layout();cards()
-  function watch(nodes,margin,load){
-   if(!window.IntersectionObserver){nodes.forEach(load);return}
-   const observer=new IntersectionObserver(entries=>{
-    for(const e of entries)if(e.isIntersecting){
-     observer.unobserve(e.target)
-     load(e.target)
-    }
-   },{rootMargin:margin})
-   nodes.forEach(el=>observer.observe(el))
-  }
-  // Limit simultaneous third-party requests. Keep the initial on failure.
-  const pending=[],icons=new Map()
-  let active=0
-  function pump(){
-   while(active<3&&pending.length){
-    active++
-    const {src,resolve}=pending.shift()
-    const img=new Image()
-    img.fetchPriority='low'
-    img.referrerPolicy='no-referrer'
-    img.decoding='async'
-    img.className='platform'
-    img.alt=''
-    const timer=setTimeout(()=>{img.removeAttribute('src');finish(null)},5000)
-    function finish(value){
-     clearTimeout(timer)
-     img.onload=img.onerror=null
-     resolve(value)
-     active--
-     pump()
-    }
-    img.onload=()=>finish(img)
-    img.onerror=()=>finish(null)
-    img.src=src
-   }
-  }
-  function badges(root){
-   const nodes=root.querySelectorAll('[data-icon]:not([data-watched])')
-   nodes.forEach(el=>el.dataset.watched='')
-   watch(nodes,'80px',el=>{
-    const src=el.dataset.icon
-    if(!icons.has(src)){
-     icons.set(src,new Promise(resolve=>pending.push({src,resolve})))
-     pump()
-    }
-    icons.get(src).then(img=>{
-     if(img){el.append(img.cloneNode());el.classList.add('loaded')}
-    })
-   })
-  }
   async function fill(el){
    try{
     const response=await fetch('/home-parts/'+el.dataset.module,{signal:AbortSignal.timeout(10000)})
@@ -233,8 +236,7 @@
     el.append(retry)
    }
   }
-  watch(features.querySelectorAll('[data-later]'),'420px 0px',fill)
-  requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(()=>badges(document),350)))
+  observeNearby(features.querySelectorAll('[data-later]'),'420px 0px',fill)
   fetch('/account/state',{cache:'no-store',priority:'low'}).then(r=>r.ok?r.json():null).then(st=>{
    if(!st||!st.login)return
    isLogin=true;cloudCsrf=st.csrf||''
@@ -337,4 +339,106 @@
  const path=location.pathname
  const active=path==='/boards'||path.startsWith('/board/')?'/news':path
  for(const a of document.querySelectorAll('.dock a'))if(a.pathname===active)a.setAttribute('aria-current','page')
+})()
+
+// Warm the browser HTTP cache, leaving navigation, history and CSP to the browser.
+;(()=>{
+ if(!document.body.hasAttribute('data-prepare'))return
+ const mains=['/events','/news','/newsflash','/social','/gold','/topics','/digest',
+  '/archive','/ai-timeline','/developers','/search','/saved','/events?ai=1',
+  '/events?view=cross','/events?view=rising','/boards','/flash']
+ const here=location.pathname+location.search
+ function publicLink(url){
+  if(url.origin!==location.origin||url.username||url.password)return
+  const path=url.pathname,q=new URLSearchParams(url.search)
+  if(path==='/search'&&url.search)return
+  if(!mains.includes(path)&&path!=='/'&&
+    !/^\/(board|item|topic|trend|archive|digest|feature|focus)\//.test(path))return
+  for(const [k,v] of q)if(!['cat','page','days','ts','view','ai'].includes(k)||v.length>80)return
+  return path+url.search
+ }
+ const nav=performance.getEntriesByType('navigation')[0]
+ if(nav&&nav.transferSize===0&&nav.decodedBodySize>0&&location.pathname!=='/'&&publicLink(location)){
+  fetch('/local-view',{method:'POST',headers:{'X-Whatshot-Path':location.pathname},
+   cache:'no-store',priority:'low'}).catch(()=>{})
+ }
+ const slow=()=>navigator.connection?.saveData||['slow-2g','2g','3g'].includes(navigator.connection?.effectiveType)
+ if(slow())return
+ const seen=new Set([here]),priority=[],visible=[]
+ const queue=[...mains]
+ let busy=false,remaining=24,bytes=0,started=false,timer
+ function promote(el,urgent){
+  if(!el||el.hasAttribute('download')||el.relList.contains('external'))return
+  const path=publicLink(el)
+  if(!path||seen.has(path))return
+  const list=urgent?priority:visible
+  if(list.length<12&&!list.includes(path))list.push(path)
+  if(urgent&&started&&!busy)schedule(60)
+ }
+ let hover
+ document.addEventListener('pointerover',e=>{
+  clearTimeout(hover)
+  const link=e.target.closest('a[href]')
+  if(link)hover=setTimeout(()=>promote(link,true),160)
+ })
+ document.addEventListener('pointerout',()=>clearTimeout(hover))
+ document.addEventListener('focusin',e=>promote(e.target.closest('a[href]'),true))
+ function nearby(){
+  for(const link of document.querySelectorAll('main a[href]:not(details:not([open]) a)')){
+   if(visible.length>=5)break
+   const r=link.getBoundingClientRect()
+   if(r.width&&r.top<innerHeight&&r.bottom>0&&r.left<innerWidth&&r.right>0)promote(link,false)
+  }
+ }
+ function schedule(delay){
+  clearTimeout(timer)
+  if(document.hidden||!remaining||bytes>=6000000||slow())return
+  timer=setTimeout(()=>{
+   if(window.requestIdleCallback)requestIdleCallback(next,{timeout:1500})
+   else next()
+  },delay)
+ }
+ async function next(){
+  if(busy||document.hidden||!remaining||bytes>=6000000||slow())return
+  let path
+  do{
+   path=priority.shift()||queue.shift()||visible.shift()
+   if(!path)return
+  }while(seen.has(path))
+  busy=true
+  seen.add(path)
+  remaining--
+  const controller=new AbortController()
+  const cancel=setTimeout(()=>controller.abort(),8000)
+  const stop=()=>{if(document.hidden)controller.abort()}
+  document.addEventListener('visibilitychange',stop)
+  try{
+   const res=await fetch(path,{mode:'same-origin',redirect:'error',priority:'low',
+    signal:controller.signal,headers:{'X-Whatshot-Preload':'1'}})
+   if(res.status===429||res.status===503)remaining=0
+   if(res.ok&&res.body){
+    const reader=res.body.getReader()
+    for(;;){
+     const {done,value}=await reader.read()
+     if(done)break
+     bytes+=value.byteLength
+     if(bytes>=6000000){await reader.cancel();break}
+    }
+   }
+  }catch{}finally{
+   clearTimeout(cancel)
+   document.removeEventListener('visibilitychange',stop)
+   busy=false
+   schedule(priority.length?150:1350)
+  }
+ }
+ let scrollTimer
+ addEventListener('scroll',()=>{
+  clearTimeout(scrollTimer)
+  scrollTimer=setTimeout(()=>{
+   if(started&&!document.hidden&&remaining&&bytes<6000000){nearby();if(!busy)schedule(450)}
+  },500)
+ },{passive:true})
+ document.addEventListener('visibilitychange',()=>{if(started&&!document.hidden)schedule(1200)})
+ setTimeout(()=>{started=true;nearby();schedule(150)},1400)
 })()

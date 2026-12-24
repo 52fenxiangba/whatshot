@@ -116,10 +116,24 @@ async def check():
 
         # 5. Private routes keep no-store
         c.auth = ('admin', 'local-test')
-        for p in ('/admin', '/account', '/search?q=芯片', '/saved'):
+        for p in ('/admin', '/account', '/search?q=芯片'):
             r = await c.get(p)
             assert r.status_code == 200, p
             assert 'no-store' in r.headers.get('cache-control', ''), (p, r.headers)
+        for p in ('/saved','/search'):
+            r=await c.get(p)
+            assert r.headers['cache-control']=='private, max-age=30'
+            assert 'set-cookie' not in r.headers
+        def views():
+            return w.db.execute('select sum(n) from views').fetchone()[0]
+        before=views()
+        warm={'X-Whatshot-Preload':'1'}
+        assert (await c.get('/board/weibo',headers=warm)).status_code==200
+        assert (await c.get('/news',headers=warm)).status_code==200
+        assert views()==before
+        assert (await c.post('/local-view',headers={'X-Whatshot-Path':'/board/weibo'})).status_code==204
+        assert views()==before+1
+        assert (await c.post('/local-view',headers={'X-Whatshot-Path':'/admin'})).status_code==400
 
         # 6. Static asset cache headers
         css = await c.get(f"/static/site.css?v={w.assets['site.css']}")
@@ -136,6 +150,9 @@ async def check():
         with patch.dict(os.environ, COLLECT='1'), \
              patch.object(w.center, 'collecting', return_value=True), \
              patch.object(w, 'collect', side_effect=slow_collect):
+            assert (await c.get('/board/baidu',headers=warm)).status_code==204
+            await asyncio.sleep(0)
+            assert not started_bg.is_set()
             t0 = time.monotonic()
             r_uncollected = await c.get('/board/baidu')
             elapsed = time.monotonic() - t0

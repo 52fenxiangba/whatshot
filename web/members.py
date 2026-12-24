@@ -76,6 +76,8 @@ def throttle(key,limit,seconds):
         raise HTTPException(429,'操作频繁，请稍后再试')
 
 def remember(request,s,item=None):
+    if request.headers.get('x-whatshot-preload')=='1':
+        return
     member=user(request)
     if not member:
         return
@@ -392,6 +394,8 @@ def install(module):
     @w.app.middleware('http')
     async def traffic(request,call_next):
         response=await call_next(request)
+        if request.headers.get('x-whatshot-preload')=='1':
+            return response
         path=request.url.path
         if request.method=='GET' and not path.startswith('/static/'):
             is_html=response.status_code==200 and response.headers.get('content-type','').startswith('text/html')
