@@ -1,4 +1,6 @@
 import sys
+import threading
+import logging
 from web import content, members, seo, ops, center, search_tools, digest, queueing
 import zlib, shutil, unicodedata
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3, time
@@ -93,15 +95,20 @@ icons.update({'baidu':'https://www.baidu.com/favicon.ico','weibo':'https://weibo
 def unpack(value):
     return json.loads(zlib.decompress(value) if isinstance(value,bytes) else value)
 
+_reader=threading.local()
+
+def read_db():
+    return getattr(_reader,'connection',db)
+
 def rows(sql,*params):
-    return [dict(r) for r in db.execute(sql,params)]
+    return [dict(r) for r in read_db().execute(sql,params)]
 
 def sources(all_rows=False):
     sql='select sources.*,coalesce(seconds,0) seconds,coalesce(pinned,0) pinned from sources left join preferences using(id) '+('' if all_rows else 'where enabled=1 ')+'order by pos,id'
     return rows(sql) if all_rows else cached('sources_enabled',lambda:rows(sql))
 
 def settings():
-    return dict(db.execute('select k,v from settings'))
+    return dict(read_db().execute('select k,v from settings'))
 
 def normalize(text):
     return unicodedata.normalize('NFKC',text).casefold()
@@ -430,7 +437,11 @@ async def lifespan(app):
     maintenance=asyncio.create_task(members.maintenance())
     ai_task=asyncio.create_task(ai_loop())
     task=asyncio.create_task(scheduler()) if os.getenv('COLLECT','1')=='1' else None
+    warmer=asyncio.create_task(home_loop())
     yield
+    warmer.cancel()
+    with suppress(asyncio.CancelledError):
+        await warmer
     manual.cancel()
     with suppress(asyncio.CancelledError):
         await manual
@@ -463,6 +474,8 @@ def data_fingerprint():
     has_h=1 if db.execute('select 1 from headlines limit 1').fetchone() else 0
     return (s[0],s[1],has_h,blocked,_cache_rev)
 def cached(key,builder,extra=None,ttl=None):
+    if hasattr(_reader,'connection'):
+        return builder()
     ttl_s=max(ops.ttl,60) if ttl is None else ttl
     if ttl_s<=0:
         return builder()
@@ -544,13 +557,12 @@ def snapshots(items):
     if snapshot is not _snapshot:
         return [snapshot(s) for s in items]
     ids=[s['id'] for s in items]
-    placeholders=','.join('?' for _ in ids)
     latest={
         r['id']:(r['ts'],allowed(unpack(r['items'])))
-        for r in db.execute(
-            f"""select h.id,h.ts,h.items from history h
-                join (select id,max(ts) ts from history where id in ({placeholders}) group by id) m
-                on h.id=m.id and h.ts=m.ts""",
+        for r in read_db().execute(
+            f"""with wanted(id) as (values {','.join(['(?)']*len(ids))})
+                select h.id,h.ts,h.items from wanted w join history h
+                on h.rowid=(select rowid from history where id=w.id order by ts desc limit 1)""",
             ids,
         )
     }
@@ -596,14 +608,56 @@ def board_version(key,uid=''):
     ins=db.execute('select ts from insights where uid=?',(uid,)).fetchone() if uid else None
     return (h[0],h[1],h[2],ins[0] if ins else 0,blocked)
 
-async def cached_html(request,cache_key,builder,*,ttl_override=0,version=None,has_cards_fn=None,on_hit=None):
+_home_lock=asyncio.Lock()
+
+def build_home(builder):
+    connection=sqlite3.connect(Path(database).resolve().as_uri()+'?mode=ro',uri=True)
+    try:
+        connection.row_factory=sqlite3.Row
+        _reader.connection=connection
+        connection.execute('begin')
+        return builder()
+    finally:
+        del _reader.connection
+        connection.close()
+
+async def home_loop():
+    while True:
+        entry=public_cache.get('/')
+        if ops.ttl and (not entry or entry[0]<=time.monotonic()):
+            req=Request(dict(type='http',method='GET',path='/',headers=[],query_string=b''))
+            req.state.warming=True
+            try:
+                await page(req)
+            except Exception:
+                logging.exception('首页预生成失败')
+                await asyncio.sleep(10)
+        await asyncio.sleep(1)
+
+async def home_html(request,builder,has_cards):
+    entry=public_cache.get('/')
+    if (ops.ttl and entry and entry[5]==blocked and not getattr(request.state,'warming',False)
+            and entry[0]+300>time.monotonic()):
+        return await cached_html(request,'/',builder,version=blocked,stale=True)
+    async with _home_lock:
+        while True:
+            rev=_cache_rev
+            async def generate():
+                if database==':memory:':
+                    return builder()
+                return await asyncio.to_thread(build_home,builder)
+            response=await cached_html(request,'/',generate,version=blocked,has_cards_fn=has_cards)
+            if rev==_cache_rev:
+                return response
+
+async def cached_html(request,cache_key,builder,*,ttl_override=0,version=None,has_cards_fn=None,on_hit=None,stale=False):
     if not ops.ttl:
         res=builder()
         return await res if asyncio.iscoroutine(res) else res
     ttl=max(ops.ttl,ttl_override) if ttl_override else ops.ttl
     now_mono=time.monotonic()
     entry=public_cache.get(cache_key)
-    if entry and entry[0]>now_mono and entry[5]==version:
+    if entry and (entry[0]>now_mono or stale) and entry[5]==version:
         ops.hits+=1
         public_cache[cache_key]=public_cache.pop(cache_key)
         meta=entry[6]
@@ -611,24 +665,34 @@ async def cached_html(request,cache_key,builder,*,ttl_override=0,version=None,ha
             request.state.snapshot_time=meta['snapshot_time']
         if on_hit:
             on_hit(meta)
+        headers=dict(entry[2])
+        if cache_key=='/':
+            headers['x-home-cache']='HIT' if entry[0]>now_mono else 'STALE'
         if request.headers.get('if-none-match')==entry[3]:
-            return Response(status_code=304,headers={k:v for k,v in entry[2].items() if k.lower()!='content-type'})
-        return HTMLResponse(entry[1],headers=entry[2])
+            return Response(status_code=304,headers={k:v for k,v in headers.items() if k.lower()!='content-type'})
+        return HTMLResponse(entry[1],headers=headers)
+    revision=_cache_rev
     res=builder()
     if asyncio.iscoroutine(res):
         res=await res
+    if revision!=_cache_rev:
+        return res
+    now_mono=time.monotonic()
     etag='"'+hashlib.sha256(res.body).hexdigest()[:16]+'"'
     max_age=min(ttl,60)
     swr=min(ttl*2,300)
     res.headers['Cache-Control']=f'public, max-age={max_age}, stale-while-revalidate={swr}'
+    if cache_key=='/':
+        res.headers['Cache-Control']='public, max-age=0, must-revalidate'
+        res.headers['X-Home-Cache']='MISS'
     res.headers['ETag']=etag
     hdrs={k:v for k,v in res.headers.items() if k.lower()!='content-length'}
     meta={'snapshot_time':getattr(request.state,'snapshot_time',None),'item':getattr(request.state,'visit_item',None)}
     if len(public_cache)>=512:
-        for k in [k for k,v in public_cache.items() if v[0]<=now_mono]:
+        for k in [k for k,v in public_cache.items() if k!='/' and v[0]<=now_mono]:
             public_cache.pop(k,None)
         while len(public_cache)>=512:
-            public_cache.pop(next(iter(public_cache)))
+            public_cache.pop(next(k for k in public_cache if k!='/'))
     ops.misses+=1
     has_cards=bool(has_cards_fn()) if has_cards_fn else True
     public_cache[cache_key]=(now_mono+ttl,res.body,hdrs,etag,has_cards,version,meta)
@@ -1291,7 +1355,7 @@ _AI_ACT_RE=re.compile('发布|上线|推出|开源')
 def _build_recent_releases(limit=100):
     releases=[]
     seen_uids=set()
-    for r in db.execute("select history.* from history join sources using(id) where enabled=1 and pos<200 order by ts desc limit 120"):
+    for r in read_db().execute("select history.* from history join sources using(id) where enabled=1 and pos<200 order by ts desc limit 120"):
         for x in allowed(unpack(r['items'])):
             if _AI_MODEL_RE.search(x['title']) and _AI_ACT_RE.search(x['title']) and x['uid'] not in seen_uids:
                 seen_uids.add(x['uid'])
@@ -1319,6 +1383,10 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
     view=request.query_params.get('view','') if section=='events' else ''
     cacheable=section in ('','events','boards','flash','social','gold','ai-timeline','developers')
     built_cards=[]
+    if not section:
+        q=cat=scope=''
+        page=result=1
+        ai,days=0,7
     def _build_page():
         nonlocal built_cards
         catalog=sources()
@@ -1370,7 +1438,7 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
     if not cacheable:
         return _build_page()
     if not section:
-        cache_key='/'
+        return await home_html(request,_build_page,lambda:bool(built_cards))
     elif section=='events':
         cache_key=f'/events?view={view}&ai={int(bool(ai))}'
     elif section in ('boards','flash','social'):
