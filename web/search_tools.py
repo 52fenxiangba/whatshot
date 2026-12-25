@@ -112,7 +112,7 @@ async def show(request,path):
             raise HTTPException(404)
         title,hits=groups[path]
         return w.render(request,title,'topics',collection=True,groups=groups,matches=hits,cfg=w.settings())
-    return await w.cached_html(request,path,_build,version=(w.data_fingerprint(),w.settings().get('feature_data','')))
+    return await w.cached_html(request,path,_build,renew=(show,dict(path=path)))
 
 
 async def feature(request:Request,slug:str):
@@ -134,18 +134,18 @@ def log_push(engine,kind,paths,msg):
         w.db.execute('delete from push_log where seq<=(select max(seq)-200 from push_log)')
 
 
-def track(request,code):
+def track(conn,request,code):
     path=request.url.path
     if path.startswith(('/account','/admin','/static/','/rss/u/')):
         return
     agent=request.headers.get('user-agent','').lower()
     bot=next((b for b in w.seo.bots if b.lower() in agent),None)
     if bot:
-        w.db.execute('insert into crawler_log(ts,bot,path,code) values(?,?,?,?)',
+        conn.execute('insert into crawler_log(ts,bot,path,code) values(?,?,?,?)',
                      (int(time.time()),bot,path[:300],code))
-        w.db.execute('delete from crawler_log where seq<=(select max(seq)-1000 from crawler_log)')
+        conn.execute('delete from crawler_log where seq<=(select max(seq)-1000 from crawler_log)')
     if code==200 and hasattr(request.state,'snapshot_time'):
-        w.db.execute('insert or replace into seen_items(id,uid,ts) values(?,?,?)',
+        conn.execute('insert or replace into seen_items(id,uid,ts) values(?,?,?)',
                      (request.path_params['key'],request.path_params['uid'],request.state.snapshot_time))
 
 

@@ -7,7 +7,7 @@ import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, socket, sqlite3
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit, quote, unquote
+from urllib.parse import urlsplit, quote, unquote, urlencode
 from xml.sax.saxutils import escape
 
 import httpx
@@ -377,6 +377,11 @@ async def collect(s,force_cn=False):
             same=same and now-prev[0]<21600
             if s['section']=='boards' and '/' in public_cache and not public_cache['/'][4]:
                 public_cache.pop('/',None)
+            if not prev:
+                # Do not keep a "waiting for first collection" card for the full TTL.
+                for path,entry in list(public_cache.items()):
+                    if key in entry[6].get('waiting',()):
+                        public_cache.pop(path,None)
             if not same or not db.execute('select 1 from headlines where id=? limit 1',(key,)).fetchone():
                 index_titles(key,now,items)
             if same:
@@ -438,10 +443,12 @@ async def lifespan(app):
     ai_task=asyncio.create_task(ai_loop())
     task=asyncio.create_task(scheduler()) if os.getenv('COLLECT','1')=='1' else None
     warmer=asyncio.create_task(home_loop())
+    pages=asyncio.create_task(page_loop())
     yield
-    warmer.cancel()
-    with suppress(asyncio.CancelledError):
-        await warmer
+    warmers=[warmer,pages,*_building.values()]
+    for pending in warmers:
+        pending.cancel()
+    await asyncio.gather(*warmers,return_exceptions=True)
     manual.cancel()
     with suppress(asyncio.CancelledError):
         await manual
@@ -462,12 +469,17 @@ async def lifespan(app):
     await cache.close()
 
 public_cache={}
+_building={}
+_warm_keys=set()
+_cache_reset=asyncio.Event()
 _mem_cache={}
 _cache_rev=0
 def clear_caches():
     global _cache_rev
     _cache_rev+=1
+    _cache_reset.set()
     public_cache.clear()
+    _warm_keys.clear()
     _mem_cache.clear()
 def data_fingerprint():
     s=db.execute("select coalesce(sum(enabled),0),coalesce(sum(enabled=1 and attempt>0 and error=''),0)>0 from sources").fetchone()
@@ -558,13 +570,14 @@ def render(req,title,section='',**ctx):
         'Content-Security-Policy':"default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     })
     # Only the empty shells are reusable. Favorites are fetched by site.js.
-    if ops.ttl and not req.url.query and section in ('search','saved'):
+    if ops.ttl and section in ('search','saved') and not ctx.get('q'):
         response.headers['Cache-Control']=f'private, max-age={min(ops.ttl,30)}'
     response.home_parts=parts
+    response.waiting=tuple(b['id'] for b in ctx.get('cards',()) if not b['ts'])
     return response
 
 def snapshot(s,ts=0):
-    r=db.execute('select ts,items from history where id=? and ts<=? order by ts desc limit 1',(s['id'],ts or 9999999999)).fetchone()
+    r=read_db().execute('select ts,items from history where id=? and ts<=? order by ts desc limit 1',(s['id'],ts or 9999999999)).fetchone()
     return dict(s,ts=r[0] if r else 0,entries=allowed(unpack(r[1])) if r else [])
 
 _snapshot=snapshot
@@ -623,11 +636,10 @@ def read_trend(connection,key,uid,include_hidden=False):
     return item,points,metric
 
 def board_version(key,uid=''):
-    h=db.execute('select count(*),coalesce(max(ts),0),coalesce(sum(length(items)),0) from history where id=?',(key,)).fetchone()
+    # Two index seeks, even when the board has years of history.
+    bounds=db.execute('select (select min(ts) from history where id=?),(select max(ts) from history where id=?)',(key,key)).fetchone()
     ins=db.execute('select ts from insights where uid=?',(uid,)).fetchone() if uid else None
-    return (h[0],h[1],h[2],ins[0] if ins else 0,blocked)
-
-_home_lock=asyncio.Lock()
+    return (*bounds,ins[0] if ins else 0,blocked)
 
 def build_home(builder):
     connection=sqlite3.connect(Path(database).resolve().as_uri()+'?mode=ro',uri=True)
@@ -653,128 +665,251 @@ async def home_loop():
                 await asyncio.sleep(10)
         await asyncio.sleep(1)
 
-async def home_html(request,builder,has_cards):
-    entry=public_cache.get('/')
-    if (ops.ttl and entry and entry[5]==blocked and not getattr(request.state,'warming',False)
-            and entry[0]+300>time.monotonic()):
-        return await cached_html(request,'/',builder,version=blocked,stale=True)
-    async with _home_lock:
-        while True:
-            rev=_cache_rev
-            async def generate():
-                if database==':memory:':
-                    return builder()
-                return await asyncio.to_thread(build_home,builder)
-            response=await cached_html(request,'/',generate,version=blocked,has_cards_fn=has_cards)
-            if rev==_cache_rev:
-                return response
+def page_key(section,*,cat='',page=1,ai=0,days=7,scope='',view=''):
+    params=dict(cat=cat,page=page if page>1 else 0,ai=int(bool(ai)),
+                days=30 if days==30 else 0,scope=scope,view=view)
+    query=urlencode([(k,v) for k,v in params.items() if v])
+    return '/'+section+('?'+query if query else '')
 
-async def cached_html(request,cache_key,builder,*,ttl_override=0,version=None,has_cards_fn=None,on_hit=None,stale=False):
-    if not ops.ttl:
-        res=builder()
-        return await res if asyncio.iscoroutine(res) else res
-    ttl=max(ops.ttl,ttl_override) if ttl_override else ops.ttl
-    now_mono=time.monotonic()
-    entry=public_cache.get(cache_key)
-    if entry and (entry[0]>now_mono or stale) and entry[5]==version:
-        ops.hits+=1
-        public_cache[cache_key]=public_cache.pop(cache_key)
-        meta=entry[6]
-        if meta.get('snapshot_time') is not None:
-            request.state.snapshot_time=meta['snapshot_time']
-        if on_hit:
-            on_hit(meta)
-        headers=dict(entry[2])
-        if cache_key=='/':
-            headers['x-home-cache']='HIT' if entry[0]>now_mono else 'STALE'
-        if request.headers.get('if-none-match')==entry[3]:
-            return Response(status_code=304,headers={k:v for k,v in headers.items() if k.lower()!='content-type'})
-        return HTMLResponse(entry[1],headers=headers)
+def warm_targets():
+    # Use enabled sources, including custom categories, instead of the navigation shortcuts.
+    catalog=sources()
+    targets={}
+    def listing(section,**params):
+        targets[page_key(section,**params)]=(page,dict(section=section,**params))
+    for section in (*nav,'ai-timeline','developers','search','saved'):
+        if section and section!='events':
+            listing(section)
+    targets['/topics']=(seo.topic,{})
+    targets['/archive']=(seo.archive,{})
+    for day in digest.list_days():
+        targets['/digest']=(digest.digest_page,{})
+        targets[f'/digest/{day}.html']=(digest.digest_page,dict(day=day))
+    counts={}
+    for src in catalog:
+        for cat in {'',src['cat']}:
+            key=(src['section'],cat)
+            counts[key]=counts.get(key,0)+1
+    # Make all category landing pages available before their deeper pagination.
+    for section,cat in counts:
+        listing(section,cat=cat)
+    for view in ('','cross','rising'):
+        for ai in (0,1):
+            listing('events',ai=ai,view=view)
+    for (section,cat),n in counts.items():
+        for days in ((7,30) if section=='gold' else (7,)):
+            for num in range(1,(n+7)//8+1):
+                listing(section,cat=cat,page=num,days=days)
+    for scope in ('','boards','flash','social','gold'):
+        n=counts.get((scope,''),0) if scope else len(catalog)
+        for num in range(1,max(1,(n+7)//8)+1):
+            listing('search',scope=scope,page=num)
+    for word in seo.terms():
+        targets[f'/topic/{word}.html']=(seo.topic,dict(word=word))
+    for path in search_tools.collections():
+        targets[path]=(search_tools.show,dict(path=path))
+    for day in seo.days():
+        targets[f'/archive/{day}.html']=(seo.archive,dict(day=day))
+    for row in read_db().execute('''select id from sources s where enabled=1 and
+            exists(select 1 from history where id=s.id) order by pos,id'''):
+        targets['/board/'+row[0]]=(board,dict(key=row[0]))
+    return catalog,targets
+
+async def read_page(builder):
+    if database==':memory:':
+        return builder()
+    return await asyncio.to_thread(build_home,builder)
+
+async def warm_pages():
+    if not ops.ttl or ops.maintenance:
+        return
     revision=_cache_rev
+    catalog,targets=await read_page(warm_targets)
+    if revision!=_cache_rev or not ops.ttl:
+        return
+    _warm_keys.clear()
+    _warm_keys.update(targets)
+    # Rebuild active history, detail and trend URLs without retaining requests or cookies.
+    for key,entry in list(public_cache.items()):
+        if key not in targets and 'renew' in entry[6]:
+            targets[key]=entry[6]['renew']
+    for key,(handler,params) in targets.items():
+        if revision!=_cache_rev or not ops.ttl or ops.maintenance:
+            break
+        entry=public_cache.get(key)
+        if entry and entry[0]>time.monotonic():
+            continue
+        path,_,query=key.partition('?')
+        req=Request(dict(type='http',method='GET',path=path,headers=[(b'x-whatshot-preload',b'1')],
+                         query_string=query.encode()))
+        req.state.warming=True
+        req.state.catalog=catalog
+        try:
+            await handler(req,**params)
+        except HTTPException as exc:
+            if exc.status_code==404:
+                public_cache.pop(key,None)
+            else:
+                logging.exception('公开页预生成失败')
+        except Exception:
+            logging.exception('公开页预生成失败')
+        await asyncio.sleep(.001)
+
+async def page_loop():
+    while True:
+        _cache_reset.clear()
+        try:
+            await warm_pages()
+        except Exception:
+            logging.exception('读取公开页清单失败')
+        with suppress(TimeoutError):
+            await asyncio.wait_for(_cache_reset.wait(),timeout=max(1,min(10,ops.ttl//6)))
+
+def cache_entry(key,builder,has_cards_fn,version):
     res=builder()
-    if asyncio.iscoroutine(res):
-        res=await res
-    if revision!=_cache_rev:
-        return res
-    now_mono=time.monotonic()
-    etag='"'+hashlib.sha256(res.body).hexdigest()[:16]+'"'
-    max_age=min(ttl,60)
-    swr=min(ttl*2,300)
-    res.headers['Cache-Control']=f'public, max-age={max_age}, stale-while-revalidate={swr}'
-    if cache_key=='/':
-        res.headers['Cache-Control']=f'public, max-age={min(ttl,30)}, stale-while-revalidate=30'
-        res.headers['X-Home-Cache']='MISS'
-    res.headers['ETag']=etag
-    hdrs={k:v for k,v in res.headers.items() if k.lower()!='content-length'}
-    meta={'snapshot_time':getattr(request.state,'snapshot_time',None),'item':getattr(request.state,'visit_item',None)}
-    if cache_key=='/':
+    meta={'snapshot_time':getattr(res,'snapshot_time',None),'item':getattr(res,'visit_item',None)}
+    if res.waiting:
+        meta['waiting']=res.waiting
+    if key=='/':
         meta['parts']=res.home_parts
-    if len(public_cache)>=512:
-        for k in [k for k,v in public_cache.items() if k!='/' and v[0]<=now_mono]:
-            public_cache.pop(k,None)
-        while len(public_cache)>=512:
-            public_cache.pop(next(k for k in public_cache if k!='/'))
-    ops.misses+=1
-    has_cards=bool(has_cards_fn()) if has_cards_fn else True
-    public_cache[cache_key]=(now_mono+ttl,res.body,hdrs,etag,has_cards,version,meta)
-    if request.headers.get('if-none-match')==etag:
-        return Response(status_code=304,headers={k:v for k,v in hdrs.items() if k.lower()!='content-type'})
-    return res
+    etag='"'+hashlib.sha256(res.body).hexdigest()[:16]+'"'
+    headers={k:v for k,v in res.headers.items() if k!='content-length'}
+    if not headers['cache-control'].startswith('private'):
+        headers['cache-control']=f'public, max-age={min(ops.ttl,30)}, stale-while-revalidate=30'
+    headers['etag']=etag
+    # Thousands of pages share large, repetitive lists of source links.
+    return (time.monotonic()+ops.ttl,zlib.compress(res.body,1),headers,etag,
+            bool(has_cards_fn()) if has_cards_fn else True,version,meta)
+
+async def cached_html(request,cache_key,builder,*,version=None,has_cards_fn=None,renew=None):
+    warming=getattr(request.state,'warming',False)
+    async def render_page(build):
+        if cache_key.startswith(('/item/','/trend/')):
+            async with trend_slots:
+                return await read_page(build)
+        return await read_page(build)
+
+    async def generate(revision,ver,refresh=False):
+        try:
+            entry=await render_page(lambda:cache_entry(cache_key,builder,has_cards_fn,ver))
+            if revision!=_cache_rev or not ops.ttl:
+                return None
+            public_cache[cache_key]=entry
+            # Keep all catalog pages, plus 512 recently visited deep links.
+            if len(public_cache)>len(_warm_keys)+513:
+                for k in list(public_cache):
+                    if k!='/' and k not in _warm_keys:
+                        public_cache.pop(k)
+                        if len(public_cache)<=len(_warm_keys)+513:
+                            break
+            if not refresh and (not warming or cache_key=='/'):
+                ops.misses+=1
+            return entry
+        except Exception as exc:
+            if not refresh:
+                raise
+            if isinstance(exc,HTTPException) and exc.status_code==404:
+                public_cache.pop(cache_key,None)
+            else:
+                logging.exception('公开页刷新失败')
+        finally:
+            _building.pop(cache_key,None)
+
+    while True:
+        if not ops.ttl:
+            res=await render_page(builder)
+            if hasattr(res,'snapshot_time'):
+                request.state.snapshot_time=res.snapshot_time
+                request.state.visit_item=res.visit_item
+            return res
+        ver=blocked if version is None else version
+        entry=public_cache.get(cache_key)
+        now=time.monotonic()
+        if entry and entry[5]==ver and (entry[0]>now or (not warming and entry[0]+300>now)):
+            status='HIT' if entry[0]>now else 'STALE'
+            if status=='STALE' and cache_key not in _building:
+                _building[cache_key]=asyncio.create_task(generate(_cache_rev,ver,refresh=True))
+            if not warming:
+                ops.hits+=1
+                public_cache[cache_key]=public_cache.pop(cache_key)
+            break
+        task=_building.get(cache_key)
+        status='HIT' if task else 'MISS'
+        if task is None:
+            task=_building[cache_key]=asyncio.create_task(generate(_cache_rev,ver))
+        entry=await asyncio.shield(task)
+        if entry is not None and entry[5]==ver and public_cache.get(cache_key) is entry:
+            if status=='HIT' and not warming:
+                ops.hits+=1
+            break
+        if warming:
+            return Response(status_code=204)
+    meta=entry[6]
+    if not warming and renew:
+        meta['renew']=renew
+    if meta['snapshot_time'] is not None:
+        request.state.snapshot_time=meta['snapshot_time']
+        request.state.visit_item=meta['item']
+    if warming:
+        return Response(status_code=204)
+    headers=dict(entry[2])
+    headers['x-page-cache']=status
+    if cache_key=='/':
+        headers['x-home-cache']=status
+    if request.headers.get('if-none-match')==entry[3]:
+        return Response(status_code=304,headers={k:v for k,v in headers.items() if k!='content-type'})
+    return HTMLResponse(zlib.decompress(entry[1]),headers=headers)
 
 @app.get('/board/{key}')
 @app.get('/item/{key}/{uid}.html')
 async def board(request:Request,key:str,uid:str='',ts:int=0):
     s=find(key)
-    if not s['attempt'] and not ts and not uid and request.headers.get('x-whatshot-preload')=='1':
+    preload=request.headers.get('x-whatshot-preload')=='1'
+    if not s['attempt'] and not ts and not uid and preload and not getattr(request.state,'warming',False):
         return Response(status_code=204,headers={'Cache-Control':'no-store'})
-    if not uid and not ts and not s['attempt'] and center.collecting() and len(locks)<ops.concurrency and key not in locks and not queueing.occupied(key) and not queueing.waiting():
+    if not preload and not uid and not ts and not s['attempt'] and center.collecting() and len(locks)<ops.concurrency and key not in locks and not queueing.occupied(key) and not queueing.waiting():
         _spawn_bg(collect(s))
     if not 0<=ts<=9999999999:
         raise HTTPException(400,'时间无效')
     if uid and not re.fullmatch('[a-f0-9]{20}',uid):
         raise HTTPException(404)
+    request.state.visit_source=s
     def _build():
         b=snapshot(s,ts)
         if ts and ts!=b['ts']:
             raise HTTPException(404,'该快照不存在或已过期')
-        if not uid:
-            times=[r[0] for r in db.execute('select ts from history where id=? order by ts desc',(key,))]
-            days={}
-            for t in times:
-                days.setdefault(stamp(t,'%Y-%m-%d'),[]).append(t)
-            index=times.index(b['ts']) if times else 0
-            older=times[index+1] if index+1<len(times) else None
-            newer=times[index-1] if index else None
-            if older and s['section']=='boards':
-                previous=snapshot(s,older)
-                ranks={x['uid']:i for i,x in enumerate(previous['entries'],1)}
-                for rank,x in enumerate(b['entries'],1):
-                    old=ranks.get(x['uid'])
-                    x['delta']=old-rank if old else None
-            members.remember(request,s)
-            return render(request,s['name'],s['section'],board=b,days=days,older=older,
-                          newer=newer,selected=stamp(b['ts'],'%Y-%m-%d'),cfg=settings())
-        return None
+        times=[r[0] for r in read_db().execute('select ts from history where id=? order by ts desc',(key,))]
+        days={}
+        for t in times:
+            days.setdefault(stamp(t,'%Y-%m-%d'),[]).append(t)
+        index=times.index(b['ts']) if times else 0
+        older=times[index+1] if index+1<len(times) else None
+        newer=times[index-1] if index else None
+        if older and s['section']=='boards':
+            previous=snapshot(s,older)
+            ranks={x['uid']:i for i,x in enumerate(previous['entries'],1)}
+            for rank,x in enumerate(b['entries'],1):
+                old=ranks.get(x['uid'])
+                x['delta']=old-rank if old else None
+        return render(request,s['name'],s['section'],board=b,days=days,older=older,
+                      newer=newer,selected=stamp(b['ts'],'%Y-%m-%d'),cfg=settings())
     if not uid:
         ckey=f'/board/{key}?ts={ts}' if ts else f'/board/{key}'
-        return await cached_html(request,ckey,_build,ttl_override=300 if ts else 0,version=board_version(key),on_hit=lambda _:members.remember(request,s))
-    async def _build_item():
-        b=snapshot(s,ts)
-        if database==':memory:':
-            item,points,metric=read_trend(db,key,uid)
-        else:
-            async with trend_slots:
-                item,points,metric=await asyncio.to_thread(disk_trend,key,uid)
+        return await cached_html(request,ckey,_build,version=board_version(key),renew=(board,dict(key=key,ts=ts)))
+    def _build_item():
+        b=snapshot(s)
+        item,points,metric=read_trend(read_db(),key,uid)
         if not item or not visible(item):
             raise HTTPException(404)
-        note=db.execute('select body from insights where uid=?',(uid,)).fetchone()
+        note=read_db().execute('select body from insights where uid=?',(uid,)).fetchone()
         insight=note[0] if note and visible({'text':note[0]}) else ''
-        request.state.snapshot_time=points[0][0]
-        request.state.visit_item={'uid':item['uid'],'title':item['title']}
-        members.remember(request,s,item)
-        return render(request,item['title'],s['section'],board=b,item=item,related=seo.related(item),picture=seo.cover(item) and any(x['uid']==uid for x in b['entries']),points=points[::-1],
-                      best=min(p[2] for p in points),metric=metric,insight=insight,cfg=settings())
-    return await cached_html(request,f'/item/{key}/{uid}.html',_build_item,version=board_version(key,uid),on_hit=lambda meta:members.remember(request,s,meta.get('item')))
+        res=render(request,item['title'],s['section'],board=b,item=item,related=seo.related(item),picture=seo.cover(item) and any(x['uid']==uid for x in b['entries']),points=points[::-1],
+                   best=min(p[2] for p in points),metric=metric,insight=insight,cfg=settings())
+        res.snapshot_time=points[0][0]
+        res.visit_item={'uid':item['uid'],'title':item['title']}
+        return res
+    return await cached_html(request,f'/item/{key}/{uid}.html',_build_item,version=board_version(key,uid),
+                             renew=(board,dict(key=key,uid=uid)))
 
 @app.get('/item/{key}/{uid}')
 async def legacy_item(key:str,uid:str):
@@ -1417,7 +1552,7 @@ async def local_view(request:Request):
         if page=='board':
             request.scope['path_params']={'key':key}
             with db:
-                center.track(request,page)
+                center.track(db,request,page)
     with db:
         db.execute('insert into views values(?,?,1) on conflict(day,page) do update set n=n+1',
                    (datetime.now().date().isoformat(),page))
@@ -1438,21 +1573,29 @@ async def home_part(key:str):
 
 @app.get('/')
 @app.get('/{section}')
-async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:int=0,days:int=7,scope:str='',result:int=1):
+async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:int=0,days:int=7,scope:str='',result:int=1,view:str=''):
     section={'news':'boards','newsflash':'flash'}.get(section,section)
     if section not in nav and section not in ('search','saved','ai-timeline','developers'):
         raise HTTPException(404)
-    view=request.query_params.get('view','') if section=='events' else ''
-    cacheable=section in ('','events','boards','flash','social','gold','ai-timeline','developers')
+    if section!='events' or view not in ('cross','rising'):
+        view=''
+    if section!='search':
+        q=''
+    if section!='search' or scope not in ('boards','flash','social','gold'):
+        scope=''
+    if section not in ('boards','flash','social','gold'):
+        cat=''
+    if section!='gold':
+        days=7
+    if section!='events':
+        ai=0
+    if section not in ('boards','flash','social','gold','search'):
+        page=1
     built_cards=[]
-    if not section:
-        q=cat=scope=''
-        page=result=1
-        ai,days=0,7
     def _build_page():
         nonlocal built_cards
-        catalog=sources()
-        stats=[(len({s['id'].split('~')[0] for s in catalog}),'个来源'),(len(catalog),'个榜单'),(len({s['id'].split('~')[0] for s in catalog if s['section']=='flash'}),'个快讯来源'),(sum(bool(s['attempt'] and not s['error']) for s in catalog),'个榜单采集成功')]
+        catalog=getattr(request.state,'catalog',None) or sources()
+        stats=[] if section else [(len({s['id'].split('~')[0] for s in catalog}),'个来源'),(len(catalog),'个榜单'),(len({s['id'].split('~')[0] for s in catalog if s['section']=='flash'}),'个快讯来源'),(sum(bool(s['attempt'] and not s['error']) for s in catalog),'个榜单采集成功')]
         group=[s for s in catalog if s['section']==section]
         cats=list(dict.fromkeys(s['cat'] for s in group))
         if cat:
@@ -1460,10 +1603,9 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
         hits=[]
         q_clean=q.strip()[:80]
         res_page=max(1,min(result,10000))
-        scope_clean=scope if scope in ('boards','flash','social','gold') else ''
         if section=='search':
             q_words=split_terms(q_clean)
-            group=[s for s in catalog if (not scope_clean or s['section']==scope_clean)
+            group=[s for s in catalog if (not scope or s['section']==scope)
                    and all(w in normalize(s['name']+' '+s['id']+' '+s['cat']) for w in q_words)]
             if q_words:
                 title_cond=' and '.join('instr(h.folded,?)>0' for _ in q_words)
@@ -1471,7 +1613,7 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
                     from headlines h join sources s using(id)
                     where s.enabled=1 and (?='' or s.section=?) and {title_cond}
                     order by h.ts desc,h.rank,h.id limit 21 offset ?''',
-                    scope_clean,scope_clean,*q_words,(res_page-1)*20)
+                    scope,scope,*q_words,(res_page-1)*20)
         p_num=max(1,page)
         if section in ('boards','flash','social','gold','search') and group and p_num>(len(group)+7)//8:
             raise HTTPException(404)
@@ -1496,24 +1638,11 @@ async def page(request:Request,section:str='',q:str='',cat:str='',page:int=1,ai:
         if not section:
             flash_candidates=[s for s in catalog if s['section']=='flash' and s['attempt'] and not s['error']][:4]
             briefs=snapshots(flash_candidates)
-        return render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope_clean,result=res_page,cards=cards,briefs=briefs,prices=prices,trend=trend,brand_trends=brand_trends,stats=stats,group=group,cats=cats,cat=cat,q=q_clean,page=p_num,ai=ai,days=days,hot=hot,view=view,climbs=climbs,cloud=content.cloud(hot),releases=releases,cfg=settings())
-    preload=request.headers.get('x-whatshot-preload')=='1' and database!=':memory:'
-    async def prepare():
-        revision=_cache_rev
-        response=await asyncio.to_thread(build_home,_build_page)
-        if revision!=_cache_rev:
-            return Response(status_code=204,headers={'Cache-Control':'no-store'})
-        return response
-    if not cacheable:
-        return await prepare() if preload else _build_page()
-    if not section:
-        return await home_html(request,_build_page,lambda:bool(built_cards))
-    elif section=='events':
-        cache_key=f'/events?view={view}&ai={int(bool(ai))}'
-    elif section in ('boards','flash','social'):
-        cache_key=f'{request.url.path}?cat={cat}&page={max(1,page)}'
-    elif section=='gold':
-        cache_key=f'/gold?days={30 if days==30 else 7}&page={max(1,page)}'
-    else:
-        cache_key=request.url.path
-    return await cached_html(request,cache_key,prepare if preload else _build_page,version=blocked,has_cards_fn=lambda:bool(built_cards))
+        return render(request,nav.get(section,{'developers':'开发者中心','search':'搜索榜单','saved':'我的收藏','ai-timeline':'AI 模型发布'}.get(section)),section,hits=hits,scope=scope,result=res_page,cards=cards,briefs=briefs,prices=prices,trend=trend,brand_trends=brand_trends,stats=stats,group=group,cats=cats,cat=cat,q=q_clean,page=p_num,ai=ai,days=days,hot=hot,view=view,climbs=climbs,cloud=content.cloud(hot),releases=releases,cfg=settings())
+    if section=='search' and q:
+        res=await read_page(_build_page)
+        res.headers['Cache-Control']='no-store'
+        return res
+    key=page_key(section,cat=cat,page=page,ai=ai,days=days,scope=scope,view=view)
+    request.state.canonical=key
+    return await cached_html(request,key,_build_page,has_cards_fn=lambda:bool(built_cards))

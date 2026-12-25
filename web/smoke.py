@@ -117,7 +117,8 @@ async def check():
         assert (await c.post('/admin',data=look)).status_code==303
         home=(await c.get('/')).text
         assert '<title>测试首页</title>' in home and '广告测试' in home and '测试站' in home
-        assert home.index('每个平台的此刻第一')<home.index('一件事为什么火')
+        assert home.index('data-module="first"')<home.index('data-module="events"')
+        assert '一件事为什么火' in (await c.get('/home-parts/events')).json()['html']
         batch=dict(csrf=w.csrf,action='batch',ids=json.dumps(['weibo','bogus']),enabled=0)
         assert (await c.post('/admin',data=batch)).status_code==400
         assert w.find('weibo')

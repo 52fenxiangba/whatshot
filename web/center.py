@@ -25,11 +25,11 @@ def install(module):
             select date(ts,'unixepoch','localtime'),count(*),sum(error='') from attempts group by 1""")
 
 
-def track(request,page):
+def track(conn,request,page):
     if page=='board':
         label=request.path_params.get('key')
     elif page=='search' and request.query_params.get('result','1')=='1':
-        if not w.db.execute("select 1 from settings where k='terms_on' and v='1'").fetchone():
+        if not conn.execute("select 1 from settings where k='terms_on' and v='1'").fetchone():
             return
         label=' '.join(request.query_params.get('q','').split()).casefold()
         if not re.fullmatch(r'[\w .+\-]{2,32}',label) or re.search(r'\d{7}',label):
@@ -38,10 +38,10 @@ def track(request,page):
         return
     if label:
         today=date.today().isoformat()
-        if page=='search' and w.db.execute("select count(*) from popularity where day=? and kind='search'",(today,)).fetchone()[0]>=2000:
-            w.db.execute('update popularity set n=n+1 where day=? and kind=? and label=?',(today,page,label))
+        if page=='search' and conn.execute("select count(*) from popularity where day=? and kind='search'",(today,)).fetchone()[0]>=2000:
+            conn.execute('update popularity set n=n+1 where day=? and kind=? and label=?',(today,page,label))
             return
-        w.db.execute('insert into popularity values(?,?,?,1) on conflict(day,kind,label) do update set n=n+1',
+        conn.execute('insert into popularity values(?,?,?,1) on conflict(day,kind,label) do update set n=n+1',
                      (today,page,label))
 
 

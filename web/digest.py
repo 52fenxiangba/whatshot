@@ -37,7 +37,7 @@ def install(module):
 
 
 def list_days(limit=30):
-    return [r[0] for r in w.db.execute('select day from digests order by day desc limit ?', (limit,))]
+    return [r[0] for r in w.read_db().execute('select day from digests order by day desc limit ?', (limit,))]
 
 
 def extra_paths():
@@ -153,7 +153,8 @@ async def generate(day=None, use_ai=False):
             'insert or replace into digests(day, ts, summary, body) values(?,?,?,?)',
             (day, now_ts, summary, json.dumps(body, ensure_ascii=False)),
         )
-    w.clear_caches()
+    if any(k.startswith('/digest') for k in (*w.public_cache,*w._building)):
+        w.clear_caches()
     return dict(day=day, ts=now_ts, summary=summary, data=body)
 
 
@@ -161,9 +162,9 @@ def load(day=''):
     if day:
         if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
             return None
-        row = w.db.execute('select * from digests where day=?', (day,)).fetchone()
+        row = w.read_db().execute('select * from digests where day=?', (day,)).fetchone()
     else:
-        row = w.db.execute('select * from digests order by day desc limit 1').fetchone()
+        row = w.read_db().execute('select * from digests order by day desc limit 1').fetchone()
     if not row:
         return None
     return dict(day=row['day'], ts=row['ts'], summary=row['summary'], data=json.loads(row['body']))
@@ -220,9 +221,9 @@ async def push_digest():
 
 
 async def digest_page(request: Request, day: str = ''):
-    if not day and not load(''):
+    if not day and '/digest' not in w.public_cache and not list_days(1):
         await generate(use_ai=False)
-    async def _build():
+    def _build():
         rec = load(day)
         if day and not rec:
             raise HTTPException(404)
@@ -236,10 +237,8 @@ async def digest_page(request: Request, day: str = ''):
             digest_days=list_days(),
             cfg=w.settings(),
         )
-    ver_row = w.db.execute('select coalesce(max(ts),0),count(*) from digests').fetchone()
-    ver = (ver_row[0], ver_row[1], w.blocked)
-    ckey = f'/digest/{day}' if day else '/digest'
-    return await w.cached_html(request, ckey, _build, ttl_override=300, version=ver)
+    ckey = f'/digest/{day}.html' if day else '/digest'
+    return await w.cached_html(request, ckey, _build, renew=(digest_page,dict(day=day)))
 
 
 async def digest_md(day: str):

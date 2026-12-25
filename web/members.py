@@ -60,13 +60,13 @@ def send(address,subject,body):
         smtp.login(os.environ['SMTP_USER'],os.environ['SMTP_PASSWORD'])
         smtp.send_message(msg)
 
-def user(request):
+def user(request,conn=None):
     token=request.cookies.get('wh_session')
     if not token:
         return None
-    result=w.rows('''select m.mid,m.name,m.email,m.notify from sessions join members m using(mid)
-                     where token=? and expires>? and enabled=1''',digest(token),now())
-    return result[0] if result else None
+    result=(conn or w.db).execute('''select m.mid,m.name,m.email,m.notify from sessions join members m using(mid)
+                     where token=? and expires>? and enabled=1''',(digest(token),now())).fetchone()
+    return dict(result) if result else None
 
 def throttle(key,limit,seconds):
     with w.db:
@@ -75,17 +75,18 @@ def throttle(key,limit,seconds):
     if w.db.execute('select n from limits where bucket=?',(digest(key),)).fetchone()[0]>limit:
         raise HTTPException(429,'操作频繁，请稍后再试')
 
-def remember(request,s,item=None):
+def remember(request,s,item=None,conn=None):
+    conn=conn or w.db
     if request.headers.get('x-whatshot-preload')=='1':
         return
-    member=user(request)
+    member=user(request,conn)
     if not member:
         return
     mid=member['mid']
-    with w.db:
-        w.db.execute('insert or replace into visits values(?,?,?,?,?)',
+    with conn:
+        conn.execute('insert or replace into visits values(?,?,?,?,?)',
                      (mid,s['id'],item['uid'] if item else '',item['title'] if item else s['name'],now()))
-        w.db.execute('delete from visits where mid=? and rowid not in (select rowid from visits where mid=? order by ts desc,rowid desc limit 100)',(mid,mid))
+        conn.execute('delete from visits where mid=? and rowid not in (select rowid from visits where mid=? order by ts desc,rowid desc limit 100)',(mid,mid))
 
 def scan(src,items):
     row=w.db.execute('select enabled from sources where id=?',(src['id'],)).fetchone()
@@ -383,13 +384,25 @@ def install(module):
     w.app.add_api_route('/account',account,methods=['GET','POST'])
     w.app.add_api_route('/rss/u/{token}',user_feed)
 
-    def record_home(day):
-        # A collector holding the SQLite writer lock must not delay the homepage.
+    def record(conn,request,code,page,track_html):
+        with conn:
+            w.search_tools.track(conn,request,code)
+            if track_html:
+                w.seo.track(conn,request)
+                w.center.track(conn,request,page)
+                conn.execute('insert into views values(?,?,1) on conflict(day,page) do update set n=n+1',
+                             (datetime.now().date().isoformat(),page))
+        if track_html and hasattr(request.state,'visit_source'):
+            remember(request,request.state.visit_source,getattr(request.state,'visit_item',None),conn)
+
+    def record_after_response(*args):
+        # A collector holding the SQLite writer lock must not delay navigation.
         try:
-            with closing(sqlite3.connect(w.database,timeout=5)) as conn, conn:
-                conn.execute("insert into views values(?,'home',1) on conflict(day,page) do update set n=n+1",(day,))
+            with closing(sqlite3.connect(w.database,timeout=5)) as conn:
+                conn.row_factory=sqlite3.Row
+                record(conn,*args)
         except sqlite3.Error:
-            w.logging.warning('首页访问计数写入失败',exc_info=True)
+            w.logging.warning('访问统计写入失败',exc_info=True)
 
     @w.app.middleware('http')
     async def traffic(request,call_next):
@@ -404,16 +417,10 @@ def install(module):
             has_seen=response.status_code==200 and hasattr(request.state,'snapshot_time')
             agent=request.headers.get('user-agent','').lower()
             is_bot=(not path.startswith(('/account','/admin','/rss/u/')) and any(b.lower() in agent for b in w.seo.bots))
-            if path=='/' and track_html and not is_bot and w.database!=':memory:':
-                response.background=BackgroundTask(record_home,datetime.now().date().isoformat())
-                return response
             if track_html or has_seen or is_bot:
-                with w.db:
-                    w.search_tools.track(request,response.status_code)
-                    if track_html:
-                        w.seo.track(request)
-                        w.center.track(request,page)
-                        w.db.execute('insert into views values(?,?,1) on conflict(day,page) do update set n=n+1',
-                                     (datetime.now().date().isoformat(),page))
+                args=(request,response.status_code,page,track_html)
+                if w.database==':memory:':
+                    record(w.db,*args)
+                else:
+                    response.background=BackgroundTask(record_after_response,*args)
         return response
-

@@ -58,15 +58,20 @@ async def run():
         async def receive():
             await asyncio.Event().wait()
         scope=dict(type='http',method='GET',path='/',headers=[],query_string=b'',http_version='1.1')
-        w.db.execute('begin immediate')
-        try:
-            t=time.perf_counter()
-            request=asyncio.create_task(w.app(scope,receive,send))
-            await asyncio.wait_for(sent.wait(),1)
-            print('locked response ms',round((time.perf_counter()-t)*1000,2))
-        finally:
-            w.db.rollback()
-        await request
+        for path in ('/','/news','/board/weibo'):
+            # The board fixture includes 100,000 snapshot options. Measure delivery after warming.
+            await c.get(path,headers={'X-Whatshot-Preload':'1'})
+            sent.clear()
+            scope['path']=path
+            w.db.execute('begin immediate')
+            try:
+                t=time.perf_counter()
+                request=asyncio.create_task(w.app(dict(scope),receive,send))
+                await asyncio.wait_for(sent.wait(),1)
+                print('locked response ms',path,round((time.perf_counter()-t)*1000,2))
+            finally:
+                w.db.rollback()
+            await request
         assert count()==before+1
         warm={'X-Whatshot-Preload':'1'}
         for path in ['/events','/news','/newsflash','/social','/gold','/topics','/digest',

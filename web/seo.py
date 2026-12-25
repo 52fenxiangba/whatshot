@@ -106,11 +106,11 @@ async def image(key:str,uid:str):
             return RedirectResponse(remote)
         return FileResponse(file,media_type='image/'+fmt,headers={'X-Content-Type-Options':'nosniff','Cache-Control':'public,max-age=3600'})
 
-def track(request):
+def track(conn,request):
     agent=request.headers.get('user-agent','').lower()
     bot=next((b for b in bots if b.lower() in agent),None)
     if bot:
-        w.db.execute('insert into crawlers values(?,?,1) on conflict(day,bot) do update set n=n+1',
+        conn.execute('insert into crawlers values(?,?,1) on conflict(day,bot) do update set n=n+1',
                      (datetime.now().date().isoformat(),bot))
 
 def _build_terms():
@@ -129,7 +129,7 @@ def _build_days():
     result=[]
     for offset in range(31):
         start=today-timedelta(days=offset)
-        if w.db.execute("""select 1 from history h indexed by recent join sources s using(id)
+        if w.read_db().execute("""select 1 from history h indexed by recent join sources s using(id)
                            where h.ts>=? and h.ts<? and s.enabled=1 and s.section='boards' limit 1""",
                         (start.timestamp(),(start+timedelta(days=1)).timestamp())).fetchone():
             result.append(start.date().isoformat())
@@ -159,9 +159,10 @@ async def archive(request:Request,day:str='',page:int=1):
             cards=[w.snapshot(s,s['latest']) for s in boards[(page-1)*8:page*8]]
         return w.render(request,(day+' ' if day else '')+'每日热榜归档','archive',dates=dates,
                         day=day,cards=cards,page=page,pages=pages,cfg=w.settings())
-    ckey=f'/archive/{day}?p={page}' if day else '/archive'
-    ttl_ovr=300 if day and day!=datetime.now().date().isoformat() else 0
-    return await w.cached_html(request,ckey,_build,ttl_override=ttl_ovr,version=w.data_fingerprint())
+    ckey=f'/archive/{day}.html'+(f'?page={page}' if page>1 else '') if day else '/archive'
+    if day and page<1:
+        raise HTTPException(404)
+    return await w.cached_html(request,ckey,_build,renew=(archive,dict(day=day,page=page)))
 
 async def topic(request:Request,word:str=''):
     def _build():
@@ -172,8 +173,8 @@ async def topic(request:Request,word:str=''):
             where enabled=1 and instr(folded,?)>0 order by ts desc,rank limit 80""",w.normalize(word)) if word else []
         return w.render(request,(word+' 相关热点与榜单' if word else '热门话题'),'topics',
                         word=word,topics=cloud,groups=w.search_tools.collections() if not word else {},matches=matches,cfg=w.settings())
-    ckey=f'/topic/{word}' if word else '/topics'
-    return await w.cached_html(request,ckey,_build,version=w.data_fingerprint())
+    ckey=f'/topic/{word}.html' if word else '/topics'
+    return await w.cached_html(request,ckey,_build,renew=(topic,dict(word=word)))
 
 def _grams(t):
     return {t[i:i+2] for i in range(len(t)-1) if t[i:i+2].isalnum()}
@@ -201,11 +202,8 @@ def metadata(req,title,section,ctx):
     path={'/news':'/boards','/newsflash':'/flash'}.get(req.url.path,req.url.path)
     if path.startswith('/archive/') and ctx.get('page',1)>1:
         path+='?page='+str(ctx['page'])
-    elif path in ('/boards','/news','/flash','/newsflash','/social','/events','/gold') and req.url.query:
-        from urllib.parse import urlencode
-        query=urlencode([(k,req.query_params[k]) for k in ('cat','page','ai','days','view') if req.query_params.get(k)])
-        if query:
-            path+='?'+query
+    else:
+        path=getattr(req.state,'canonical',path)
     crumbs=[('首页','/')]
     if ctx.get('item'):
         b=ctx['board']
@@ -363,22 +361,11 @@ async def keyword_trend(request:Request,word:str=''):
     if not 1<=len(word)<=32:
         raise HTTPException(404)
     needle=w.normalize(word)
-    async def _build():
+    def _build():
         cutoff=int(time.time())-30*86400
-        if w.database==':memory:':
-            points,matches=_scan_keyword_trend(w.db,needle,cutoff)
-        else:
-            import sqlite3
-            def _disk():
-                conn=sqlite3.connect(Path(w.database).resolve().as_uri()+'?mode=ro',uri=True,timeout=10)
-                try:
-                    return _scan_keyword_trend(conn,needle,cutoff)
-                finally:
-                    conn.close()
-            async with w.trend_slots:
-                points,matches=await asyncio.to_thread(_disk)
+        points,matches=_scan_keyword_trend(w.read_db(),needle,cutoff)
         return w.render(request,f'{word} · 30 天全站热度趋势','trend',word=word,points=points,matches=matches,cfg=w.settings())
-    return await w.cached_html(request,f'/trend/{needle}',_build,ttl_override=300,version=w.data_fingerprint())
+    return await w.cached_html(request,f'/trend/{word}.html',_build,renew=(keyword_trend,dict(word=word)))
 
 def install(module):
     global w
